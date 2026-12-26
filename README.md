@@ -29,7 +29,7 @@ node pte-speaking-scoring/scripts/new-project.mjs my-speaking-app
 cd my-speaking-app && npm install && npm test && npm run demo
 ```
 
-打开终端里显示的地址，选一道题，点“用示例录音试流程”。
+打开终端里显示的地址，选一道题，点“用示例录音试流程”。每一步该看到什么，见[使用说明](docs/usage.md#第一次打开本机演示)。
 
 ## 装成 Claude Code 的 skill
 
@@ -43,9 +43,12 @@ git clone https://github.com/yangyihang96/pte-speaking-scoring.git ~/.claude/ski
 
 | 想知道什么 | 看哪里 |
 |---|---|
-| **怎么搭、怎么用、为什么这样设计（从这里开始）** | [docs/guide.md](docs/guide.md) |
-| 系统结构、接口、环境变量、接进已有网站 | [references/architecture.md](references/architecture.md) |
-| 每一分怎么算出来的 | [references/scoring-rules.md](references/scoring-rules.md) |
+| **怎么用**：试流程、录音、看懂成绩单、没出分怎么办 | [docs/usage.md](docs/usage.md) |
+| **怎么搭**：里面怎么工作、从零怎么写、怎么一步步部署 | [docs/build.md](docs/build.md) |
+| **怎么打分**：每一档的标准和例子、什么扣分、换算表 | [docs/scoring.md](docs/scoring.md) |
+| **为什么这样设计**，附一分钟看懂 | [docs/guide.md](docs/guide.md) |
+| 接口、环境变量、文件清单 | [references/architecture.md](references/architecture.md) |
+| 计分规则速查（给改代码的人和 AI 看） | [references/scoring-rules.md](references/scoring-rules.md) |
 | 给模型的说明怎么写、怎么改 | [references/prompts.md](references/prompts.md) |
 | 型号、价格、失败处理 | [references/providers.md](references/providers.md) |
 | 题库格式、看图题要点 | [references/materials.md](references/materials.md) |
