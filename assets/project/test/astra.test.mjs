@@ -193,8 +193,8 @@ test('页面流程：不要授权、不加载识别服务，三个请求就完�
   const seen = connect(solo()), result = await run(301), html = renderResult(result);
   assert.deepEqual(seen, ['start', 'speech', 'content']);
   assert.equal(outcome(result), '评完了。');
-  assert.match(html, new RegExp(`${scoreTotal(result).score}<small> / 90`));
-  for (const text of ['听写文字和声音依据', '个别元音偏短', '整体连贯', '没有逐词时间']) assert.ok(html.includes(text), text);
+  assert.ok(html.includes(`<b data-roll="total">${scoreTotal(result).score}</b>`));
+  for (const text of ['你说的', RL_TEXT.slice(0, 40), '个别元音偏短', '整体连贯', '没有逐词时间']) assert.ok(html.includes(text), text);
   assert.ok(!html.includes('class="word'));
   const nasty = structuredClone(result);
   nasty.evidence.transcript = nasty.evidence.soundBands.reasons.pronunciation = '<img src=x onerror=alert(1)>';

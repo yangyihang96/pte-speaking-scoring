@@ -47,7 +47,7 @@
 
 | 部分 | 用的是什么 | 为什么选它 |
 |---|---|---|
-| 页面 | 普通的 HTML 和 JavaScript，没有框架，不用打包 | 浏览器和服务器能直接共用同一份计分代码，不会两边算出两个数 |
+| 页面 | 普通的 HTML 和 JavaScript，没有框架，改完刷新就能看 | 浏览器和服务器能直接共用同一份计分代码，不会两边算出两个数 |
 | 服务器 | Cloudflare Worker | 一个人用，不需要养一台服务器 |
 | 数据库 | Cloudflare D1（就是 SQLite） | 和 Worker 一起部署，按编号存取足够了 |
 | 录音 | 存在浏览器自带的 IndexedDB 里 | 服务器不留录音 |
@@ -55,18 +55,26 @@
 | 听录音 | OpenAI 的 `gpt-6.3-astra` | 能直接听音频，不只是认字 |
 | 评内容 | Claude 的 `claude-haiku-5-5`；连不上时用 OpenAI 的 `gpt-6.2-sol`；复核也用它 | 首评和复核来自两家，互相核对。这两个是拿四十多个型号比过以后挑的，和贵的差不多准，见[型号对比](models.md) |
 
-代码量，测试除外一共约 3,800 行：
+代码量，测试除外一共约 4,700 行：
 
 | 部分 | 行数 |
 |---|---|
-| 页面（按钮、录音、流程、成绩单、样式） | 约 1,080 |
+| 页面（按钮、录音、流程、成绩单、样式） | 约 1,880 |
 | 浏览器和服务器共用的规则（计分、对齐、核对） | 约 640 |
 | 服务器（接口、登录、向模型发请求、定档） | 约 1,770 |
-| 假服务和假录音，只给测试和演示用 | 约 130 |
-| 命令行脚本和建表语句 | 约 220 |
-| 测试，88 项 | 约 1,230 |
+| 假服务和假录音，只给测试和演示用 | 约 150 |
+| 命令行脚本和建表语句 | 约 290 |
+| 测试，94 项 | 约 1,320 |
 
-运行时唯一的第三方依赖是 Azure 的语音组件，开发工具只有 wrangler（Cloudflare 的命令行工具）。
+第三方的东西很少：
+
+| 用在哪 | 是什么 | 没有它会怎样 |
+|---|---|---|
+| 评分 | Azure 的语音组件 | 三家分工评不了；只用 Astra 的用不到 |
+| 页面 | [NumberFlow](https://github.com/barvian/number-flow)，评完时分数从旧的数滚到新的数 | 直接显示数字 |
+| 页面 | [Floating UI](https://github.com/floating-ui/floating-ui)，点一个词弹出的小条贴着那个词，靠边时自动换一侧 | 小条固定在下面弹出 |
+| 开发 | wrangler，Cloudflare 的命令行工具 | 本机跑不起来，也部署不了 |
+| 开发 | esbuild，把上面两个页面组件各打成一个文件，`npm install` 时自动跑 | 页面照常能用，同上两行 |
 
 ### 一次评分，从头到尾
 
@@ -313,7 +321,7 @@ flowchart TD
 
 以下都在模板 [`assets/project/`](../assets/project/) 里。
 
-<img src="img/code-map.png" width="860" alt="代码地图：左边是浏览器里的文件，中间是共用规则，右边是服务器上的文件，每个框里写着文件名和行数，虚线框是只用 Astra 时不走的">
+<img src="img/code-map.png" width="860" alt="代码地图：上面是浏览器里的文件，中间是服务器上的文件，下面是两边共用的规则，每个框里写着文件名、做什么和行数，虚线框是只用 Astra 时不走的">
 
 | 哪一步 | 文件 |
 |---|---|
@@ -328,13 +336,16 @@ flowchart TD
 | 评内容 | `src/scoring/content.js`；朗读和跟读在 `reading.js`；对齐在 `public/shared/text-alignment.js`；数字在 `number-reading.js` |
 | 核对依据、定档 | `src/scoring/checks.js`、`judge.js` |
 | 合成总分 | `public/shared/policy.js`，**计分只在这一处** |
-| 显示、本机保存 | `public/client/result-view.js`、`take-store.js` |
+| 画批改那一栏 | `public/client/result-view.js`；停顿、发音、对错该标在原话的哪个词上，在 `marked-text.js` |
+| 页面上的小零件 | `public/ui/`：录音条 `strip.js`、分数滚动 `number.js`、点词弹出的小条 `tip.js`、便签 `toast.js`、换题面板 `find-task.js`、拖录音文件 `drop-audio.js` |
+| 把录音和成绩存在本机 | `public/client/take-store.js` |
+| 打包两个页面组件 | `scripts/build-vendor.mjs` |
 | 给模型的说明、输出格式、型号和版本号 | `src/scoring/prompts.js`、`schemas.js`、`versions.js` |
 | 向 OpenAI、Claude、Azure 发请求，给失败归类 | `src/scoring/providers.js` |
 | 题目 | `src/materials.js` |
 | 登录 | `src/lib/auth.js` |
 
-`public/shared/` 是浏览器和服务器都用的，`public/client/` 只在浏览器里跑，`src/` 只在服务器上跑。接口的参数和返回值见 [architecture.md](../references/architecture.md#接口)。
+`public/shared/` 是浏览器和服务器都用的，`public/client/` 只在浏览器里跑，`public/ui/` 只管样子和操作、和评分无关，`src/` 只在服务器上跑。接口的参数和返回值见 [architecture.md](../references/architecture.md#接口)。
 
 想读代码，建议从这四个文件开始，按顺序读完就懂了大半：`policy.js`（分怎么算）→ `scoring-client.js`（流程怎么串）→ `api.js`（服务器怎么接）→ `judge.js`（档位怎么定）。
 
@@ -399,7 +410,7 @@ flowchart TD
 | 7 | 接口和数据库 | **朗读、跟读能出分：最小可用版** | `api.js`、`evidence-store.js` |
 | 8 | 听写模型 | 关掉它也照样能出分 | `listen.js` |
 | 9 | 内容判档 | 开放题能出分，引述都能在原话里找到 | `content.js`、`judge.js`、`checks.js`、`prompts.js` |
-| 10 | 页面 | 分数、依据、回听位置都看得到 | `result-view.js` |
+| 10 | 页面 | 分数、依据、回听位置都看得到 | `result-view.js`、`marked-text.js` |
 | 11 | 假服务和离线测试 | 不联网、不花钱就能跑完整个流程 | `src/dev/`、`test/` |
 | 12 | 上线 | 用真录音评出一次分 | `wrangler.jsonc` |
 
@@ -632,19 +643,37 @@ WHERE (SELECT COUNT(*) FROM jobs WHERE owner = ?2 AND day = ?4) < 200
 
 没出分的时候，**一定要把原因逐条写出来**，并且告诉用户下一步点哪里。只写一句“待核对”，用户只会反复点重新评测，白花钱。
 
-**坑。** 模型写的文字和用户改过的文字，显示前都要转义，不能直接当网页代码插进去。
+**把毛病直接标在学员说的那段话上。** 一开始是分开列的：一段文字、一排逐词按钮、一张“可以回听的位置”、一张内容核对，看一个问题要在四处来回找。后来改成像老师批卷子：文字只有一份，发音差的词画波浪线，停顿写上秒数，说对说错跟在那句话后面，点哪里就听哪里。
+
+难在“标在哪个词上”，因为三份东西写法不一样：
+
+| 谁写的 | 有什么 | 和文字对不上的地方 |
+|---|---|---|
+| 听写模型 | 学员说的全文 | 就以它为准 |
+| Azure | 每个词的时间、发音分 | 文字写 `44`，Azure 写 `forty four`；um 它常常听不到 |
+| 评内容的模型 | 引用学员的原话，下结论 | 引用时会去掉 um 和重复的词 |
+
+所以先逐词对齐，对不上的那一小段按整段的起止时间算；引用的话允许中间隔几个词，取隔得最少的那一处。这些都在 `marked-text.js`，只决定“标在哪”，不改分，也不下结论。
+
+**坑。**
+
+- 模型写的文字和用户改过的文字，显示前都要转义，不能直接当网页代码插进去。
+- 评分每进一步，页面都会重画。内容没变就不要重画，不然用户刚点开的说明会自己合上，键盘焦点也会丢。
+- 内容安全策略不许在网页代码里直接写 `style="…"`，会动的位置要在 JavaScript 里用 `element.style` 设。
+- NumberFlow 会自己往页面里插一段样式，要在 `_headers` 的 `style-src` 里写上那段样式的哈希，不然数字会挤成一团。换了它的版本，跑一次 `npm run vendor`，哈希变了它会告诉你新的是什么。
 
 ### 11. 假服务和离线测试
 
 **做什么。** 写一套假的 Azure、OpenAI、Claude，让整个流程不联网也能跑。重点测**坏的情况**：断网、密钥失效、余额不足、回复被截断、编造的引述、两家不一致、重复点击。
 
-模板里的 88 项测试，分在六个文件里，全部跑一遍不到十秒：
+模板里的 94 项测试，分在七个文件里，全部跑一遍十秒左右：
 
 | 文件 | 项数 | 测什么 |
 |---|---|---|
 | `rules.test.mjs` | 17 | 计分公式、对齐、证据检查、数字读法、备用档位公式 |
 | `flow.test.mjs` | 32 | 接口全流程和各种失败，换型号用的对比脚本 |
-| `client.test.mjs` | 17 | 浏览器里的流程、断线续评、成绩单 |
+| `client.test.mjs` | 18 | 浏览器里的流程、断线续评、成绩单 |
+| `marked-text.test.mjs` | 5 | 停顿、发音、对错该标在哪个词上 |
 | `astra.test.mjs` | 18 | 只用 Astra 时的请求、核对、失败处理、命令行脚本 |
 | `worker.test.mjs` | 3 | 登录、演示模式只在本机生效 |
 | `prompts.test.mjs` | 1 | 提示词变了却没换版本号，会报错 |
@@ -734,7 +763,7 @@ F0 的限制：每月 5 小时，用完就停，不会自动扣费；同一时�
 
 两家的上限到了，评分会停下来，页面写明是哪一家、什么原因，**不会换另一家接着花钱**。录音和已经评好的声音都留着，调高上限以后点“恢复本轮评测”接着评。
 
-有一个例外：三家分工里，“听一遍”那步遇到 OpenAI 余额不足，会退回 Azure 的备用档位，照样出分。这时状态行仍写“评完了。”，要打开“识别文字与逐词回听”才看得到“额度不足”。所以上限到了的那几天，要多看一眼。
+有一个例外：三家分工里，“听一遍”那步遇到 OpenAI 余额不足，会退回 Azure 的备用档位，照样出分。这时状态行仍写“评完了。”，要点开“发音、流利度是怎么评的”才看得到“额度不足”。所以上限到了的那几天，要多看一眼。
 
 #### 核对型号和价格
 
@@ -974,7 +1003,7 @@ npx wrangler secret list
 npm run sdk
 ```
 
-- **应该看到**：`public/vendor/` 里多出一个 `speech-sdk.js`。
+- **应该看到**：`public/vendor/` 里多出一个 `speech-sdk.js`。原来就有的 `number-flow.js`、`floating-ui.js` 是 `npm install` 时打包好的；没有的话，跑一次 `npm run vendor`。
 
 **跑测试，再做一次预检。** 预检只打包检查，不会发布：
 
@@ -982,7 +1011,7 @@ npm run sdk
 npm run check
 ```
 
-- **应该看到**：`pass 88`、`fail 0`；然后是预检，最后一行类似 `--dry-run: exiting now.`。
+- **应该看到**：`pass 94`、`fail 0`；然后是预检，最后一行类似 `--dry-run: exiting now.`。
 
 **部署：**
 
@@ -1005,7 +1034,7 @@ npx wrangler deploy
 | 3. 打开 `/api/speaking/claude-check`（用了 Claude 才查） | `modelLookup.ok` 和 `requestShape.ok` 都是 `true` | 不花 |
 | 4. 录一道跟读 | 几秒后出总分 | 花一点 |
 | 5. 录一道看图题。它会用到所有服务，最能说明问题 | 有总分，三项都有 | 花 |
-| 6. 打开“识别文字与逐词回听” | **没有**写“听写模型这次没听成”。写了，说明 OpenAI 那边有问题，分数是用备用办法算的 | 不花 |
+| 6. 点开“发音、流利度是怎么评的” | **没有**写“听写模型这次没听成”。写了，说明 OpenAI 那边有问题，分数是用备用办法算的 | 不花 |
 | 7. 到各家后台看用量 | 和[花多少钱](usage.md#花多少钱能评多少次)里的数差不多 | |
 
 **看到真的分数，才算部署成功。** 只看到页面能打开，不算。
@@ -1034,7 +1063,7 @@ npx wrangler rollback 版本编号
 
 换密钥：再运行一次同一条 `secret put`，马上生效。换掉 `SESSION_SECRET`，所有登录立刻失效。
 
-**想用这个仓库的新版本：** 重新下载，再建一个新项目，把你的 `materials.js`、`public/images/`、`wrangler.jsonc`、`public/_headers` 复制过去，跑一遍 `npm run check`，再部署。数据库不用动。
+**想用这个仓库的新版本：** 重新下载，再建一个新项目，把你的 `materials.js`、`public/images/`、`wrangler.jsonc` 复制过去。`public/_headers` 不要整个盖掉，只在新的那份里把 `connect-src` 的地区改成你的，因为新版本可能多放行了别的东西。跑一遍 `npm run check`，再部署。数据库不用动。
 
 ### 备份和清空数据
 
@@ -1107,6 +1136,8 @@ npx wrangler tail
 **1. 复制文件。** `public/shared/`、`public/client/`、`src/scoring/`、`src/lib/http.js`、`migrations/`、`test/`，以及 `scripts/copy-speech-sdk.mjs`。只用 Astra 的，最后那个不用。
 
 `/client/capture-worklet.js` 和 `/vendor/speech-sdk.js` 这两个地址写死在代码里。放到别的目录，要改 `live-take.js` 和 `speech-service.js`。
+
+成绩单的样子在 `public/style.css` 里“三、批改”那一段，颜色和字体是最上面那段变量；两段一起复制过去，或者照类名自己写。`public/ui/` 里的录音条、便签、换题面板和评分无关，想用哪个拿哪个。
 
 **2. 服务器接上三个函数。**
 
@@ -1182,9 +1213,18 @@ await runScoring({
 });
 ```
 
-成绩单里的回听按钮带着 `data-from` 和 `data-to`（秒），点击后从哪里播到哪里要自己接，照 `public/app.js` 的 `play` 抄就行。
+成绩单里能点的词和记号，都带着 `data-from`、`data-to`（从第几秒播到第几秒）和 `data-tip`（弹出的小条写什么）。点了以后做什么要自己接：播放照 `public/app.js` 的 `press` 和 `play` 抄，小条直接用 `public/ui/tip.js` 的 `showTip(元素)`。
 
-**4. 放行两样东西。** 内容安全策略加上 `media-src blob:`，三家分工还要加 `connect-src wss://<地区>.stt.speech.microsoft.com`；权限策略允许麦克风。
+**4. 放行几样东西。** 网站设了内容安全策略的，照模板的 `public/_headers` 加上：
+
+| 加什么 | 为了什么 |
+|---|---|
+| `media-src blob:` | 回听录音 |
+| `connect-src wss://<地区>.stt.speech.microsoft.com` | 边录边识别，只有三家分工要 |
+| `img-src data:` | ✓、✗ 这些记号是写在样式里的小图 |
+| `style-src` 里那串 `sha256-…` | 分数滚动，用了 `public/ui/number.js` 才要 |
+
+权限策略还要允许麦克风。
 
 **怎么算接好了：** 登录状态下能出分；退出登录后，直接请求 `/api/speaking/start` 会被拒绝；从别的网站发来的请求也会被拒绝。
 
@@ -1207,6 +1247,7 @@ await runScoring({
 | 三家分工，还是只用 Astra | 环境变量 `SCORING_MODE` |
 | 用哪个型号 | 环境变量 `LISTEN_MODEL`、`CLAUDE_MODEL`、`BACKUP_MODEL`、`REVIEW_MODEL`、`ASTRA_MODEL`，不用改代码 |
 | 每天次数 | 环境变量 `DAILY_LIMIT` |
+| 页面的颜色、字体 | `public/style.css` 最上面那段变量，浅色深色各一份 |
 
 照这个顺序改：
 
@@ -1234,10 +1275,10 @@ await runScoring({
 
 写这份说明时发现、影响不大、还没有改的：
 
-1. **听写模型因为余额不足没听成时，状态行仍写“评完了。”** 分数是用 Azure 的备用档位算的，要打开“识别文字与逐词回听”才看得到“额度不足”。
+1. **听写模型因为余额不足没听成时，状态行仍写“评完了。”** 分数是用 Azure 的备用档位算的，要点开“发音、流利度是怎么评的”才看得到“额度不足”。
 2. **接近 1.5 MB 的题图会出错。** 程序允许 1.5 MB，但转码后会超过 D1 一行 2 MB 的上限。图压到 1 MB 以内就没事。
 3. **登录框写的是“访问密码”，填错时提示的是“钥匙不对。”** 说的是同一样东西。
 4. **升级规则版本的那一刻正好在评的那一轮**，恢复后会提示“内容与声音的评分版本不一致”。重评一次就好。
 5. **演示模式里，两道题型相同、示例录音一样长的题会认成同一道。** 只影响你自己加的 `sampleAnswer`，改几个词让长度不一样就行。
-6. **`in 2020 in 2025` 这种中间没有 and 的说法，会被当成重说了一次**，出现在“可以回听的位置”里。只有用备用公式算档位时，才会多扣一点流利度。
+6. **`in 2020 in 2025` 这种中间没有 and 的说法，会被当成重说了一次**，成绩单上会把它划掉。只有用备用公式算档位时，才会多扣一点流利度。
 7. **复核用的 `gpt-6.2-sol` 没有单独设置缓存。** 按官方说明，默认做法可能会把整个输入按 1.25 倍的写缓存价收，一次多花不到 0.003 美元。没有真密钥可以量，所以没有动。

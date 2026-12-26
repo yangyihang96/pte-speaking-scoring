@@ -1,12 +1,13 @@
 // 浏览器端：把真的客户端代码接到真的接口代码上跑，只有麦克风、Azure SDK 和三家模型是假的。
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
-import { scoreTotal } from '../public/shared/policy.js';
-import { sampleLiveResult } from '../public/dev/sample-take.js';
+import { TASK_TYPES, scoreTotal } from '../public/shared/policy.js';
+import { sampleFlaws, sampleLiveResult, sampleTake } from '../public/dev/sample-take.js';
 import { rescoreContent, resumeScoring, runScoring } from '../public/client/scoring-client.js';
 import { prepareLiveTake } from '../public/client/live-take.js';
 import { escapeHtml, outcome, renderResult } from '../public/client/result-view.js';
 import { resampler } from '../public/client/pcm.js';
+import { mockFetch } from '../src/dev/mock-providers.js';
 import { hashOf, listenSays, mockJudgement, sampleTasks, scoringApp, take } from './helpers.mjs';
 
 const DI = { taskType: 'di', questionId: 'riverton-commute' };
@@ -270,12 +271,25 @@ test('成绩单：该标的都标出来，模型和用户的文字不会变成�
   for (const { type, id, sampleAnswer, estimate } of sampleTasks()) {
     connect(scoringApp({ listen: listenSays(sampleAnswer) }));
     const result = await runScoring({ taskType: type, questionId: id, live: sampleLiveResult(sampleAnswer, { salt: 7 }) }), html = renderResult(result, { change: 3 });
-    assert.match(html, new RegExp(`${scoreTotal(result).score}<small> / 90`), type);
+    assert.ok(html.includes(`<b data-roll="total">${scoreTotal(result).score}</b>`), type);
     assert.equal(html.includes('估分</span>'), !!estimate);
     assert.match(html, /比上次高 3/);
     assert.deepEqual([outcome(result), html.includes('class="reasons"')], ['评完了。', false]);
-    if (type === 'ra') assert.match(html, /真考试（整段）约 \d+ \/ 90/);
+    if (type === 'ra') {
+      assert.match(html, /真考试（整段）约 \d+ \/ 90/);
+      // 听不清的词还没定算不算错：打点线，不和读错的混在一起
+      const unsure = structuredClone(result);
+      unsure.content.reading.verdicts[0].verdict = 'uncertain';
+      assert.deepEqual([html, renderResult(unsure)].map(text => [/读错、多读的词/.test(text), /点线<\/span>听不清/.test(text)]), [[true, false], [false, true]]);
+    }
     if (type === 'rs') assert.match(html, /按满分计/);
+    if (type === 'di') {
+      // 发音差的词又落在说错的句子里：两种记号都要在，不能只剩一种
+      const wrong = structuredClone(result);
+      wrong.evidence.words.find(w => w.word === 'chart').accuracy = 40;
+      wrong.content.claims[0] = { ...wrong.content.claims[0], quote: 'chart', status: 'contradicted' };
+      assert.match(renderResult(wrong), /class="word wrong"[^>]*><span class="weak">chart<\/span>/);
+    }
     const nasty = structuredClone(result);
     nasty.error = nasty.evidence.transcript = nasty.evidence.words[0].word = '<img src=x onerror=alert(1)>';
     if (nasty.content.claims[0]) nasty.content.claims[0].quote = '<script>1</script>';
@@ -301,4 +315,16 @@ test('演示模式重新评测：同一道题、同一个编号造出同一段�
   assert.equal(first.audioHash, second.audioHash);
   assert.notEqual(first.jobId, second.jobId);
   assert.ok(scoreTotal(second).score > 0);
+});
+
+test('演示用的假听写：带不带小毛病的示例录音都认得出是哪道题，档位和说明里的对照表一致', async () => {
+  const listen = async (task, seconds) => {
+    const input = [{ role: 'user', content: [{ type: 'input_text', text: JSON.stringify({ task, seconds }) }, { type: 'input_audio', audio_url: 'data:audio/pcm;base64,AAAA' }] }];
+    const reply = await (await mockFetch('https://api.openai.com/v1/responses', { body: JSON.stringify({ input, text: { format: { name: 'listen' } } }) })).json();
+    return JSON.parse(reply.output[0].content[0].text);
+  };
+  for (const { type, sampleAnswer } of sampleTasks()) for (const flaws of [{}, sampleFlaws(sampleAnswer)]) {
+    const heard = await listen(type === 'numbers' ? 'Number reading drill' : TASK_TYPES[type].label, sampleTake(sampleAnswer, flaws).seconds);
+    assert.deepEqual([heard.speech, heard.transcript, heard.pronunciationBand, heard.fluencyBand], ['english', sampleAnswer, 3.6, 3.4], type);
+  }
 });

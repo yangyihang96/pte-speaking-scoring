@@ -1,4 +1,4 @@
 node_modules/
 .wrangler/
 .dev.vars
-public/vendor/speech-sdk.js
+public/vendor/

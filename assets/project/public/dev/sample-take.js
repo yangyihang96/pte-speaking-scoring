@@ -1,5 +1,5 @@
 // 造一段“假录音”：一段有声音的 PCM，加上和它对得上的识别事件。只用于离线测试和本机演示，不需要麦克风，也不花钱。
-// 声音是一串嘟嘟声，每个词 0.3 秒、词间 0.05 秒；对打分程序来说，它和真录音走的是同一条路。
+// 声音是一串嘟嘟声，每个词 0.3 秒、词间 0.05 秒，有轻有重；对打分程序来说，它和真录音走的是同一条路。
 import { analyzeSamples } from '../shared/audio-activity.js';
 
 const RATE = 16000, ticks = seconds => Math.round(seconds * 1e7);
@@ -39,8 +39,11 @@ export function sampleTake(text, { pauses = {}, gap = null, accuracy = 92, confi
     if (gap?.after === i) { loud.push([at - 0.03, at + gap.seconds]); at += gap.seconds; }
   });
   const end = at - 0.05, seconds = Math.max(2, Math.ceil(end + 0.4)), pcm = new Int16Array(seconds * RATE);
-  for (const [from, to] of loud) for (let i = Math.max(0, Math.round(from * RATE)); i < Math.min(pcm.length, to * RATE); i++) pcm[i] = clipped ? (i % 40 < 20 ? 32767 : -32767) : Math.round(Math.sin(i * 2 * Math.PI * 180 / RATE) * 7000);
-  pcm[pcm.length - 1] = salt; // 让两段内容相同的录音也有不同的哈希
+  loud.forEach(([from, to], n) => {
+    const start = Math.max(0, Math.round(from * RATE)), stop = Math.min(pcm.length, to * RATE), peak = 2600 + 6400 * Math.abs(Math.sin(n * 2.4)); // 每个词轻重不同，波形才像说话
+    for (let i = start; i < stop; i++) pcm[i] = clipped ? (i % 40 < 20 ? 32767 : -32767) : Math.round(Math.sin(i * 2 * Math.PI * 180 / RATE) * peak * (0.45 + 0.55 * Math.sin(Math.PI * (i - start) / (stop - start))));
+  });
+  pcm.set([12, 8, 4, 0].map(shift => (salt >> shift) & 15), pcm.length - 4); // 让两段内容相同的录音也有不同的哈希；拆成四个很小的数，听不见，波形上也看不出
   const payload = { Id: 'segment-1', RecognitionStatus: 'Success', Offset: ticks(0.2), Duration: ticks(end - 0.1),
     NBest: [{ Confidence: confidence, Lexical: list.join(' '), Display: list.join(' '), PronunciationAssessment: { FluencyScore: 88 }, Words: words }] };
   return {
@@ -48,6 +51,14 @@ export function sampleTake(text, { pauses = {}, gap = null, accuracy = 92, confi
     events: [{ type: 'final', sessionId: 'sample-session', resultId: 'segment-1', payload }],
     processing: { mode: 'live', started: true, endedNormally: ended, submittedSeconds: seconds, sessionId: 'sample-session', termination: ended ? 'session-stopped' : 'canceled', error: ended ? null : 'canceled' },
   };
+}
+
+// 演示用的小毛病：中间停一下，最长的两个词读得差。不然成绩单上看不到停顿和差音是怎么标的。只看文字本身，同一道题每次都一样。
+export function sampleFlaws(text) {
+  const words = spokenWords(text);
+  if (words.length < 12) return {};
+  const hard = [...new Set(words)].sort((a, b) => b.length - a.length).slice(0, 2);
+  return { pauses: { [Math.floor(words.length * 0.4)]: 1.4 }, accuracy: (word, i) => (word === hard[0] ? 46 : word === hard[1] ? 55 : 84 + (i * 5) % 13) };
 }
 
 // 包成“边录边识别”模块的返回格式，可以直接交给 runScoring({ live })。

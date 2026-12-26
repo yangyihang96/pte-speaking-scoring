@@ -43,7 +43,10 @@
 | `public/client/live-take.js`、`capture-worklet.js` | 边录边识别 |
 | `public/client/speech-service.js` | Azure SDK、整段识别、快速通道 |
 | `public/client/scoring-client.js` | 评分流程：`runScoring`、`resumeScoring`、`rescoreContent` |
-| `public/client/result-view.js`、`take-store.js` | 成绩单 HTML、本机存录音 |
+| `public/client/result-view.js`、`marked-text.js` | 批改那一栏的 HTML；停顿、发音、对错标在原话的哪个词上 |
+| `public/client/take-store.js` | 本机存录音 |
+| `public/ui/` | 录音条、分数滚动、点词的小条、便签、换题面板、拖录音文件，各一个文件，和评分无关 |
+| `scripts/build-vendor.mjs` | 把 NumberFlow、Floating UI 打包进 `public/vendor/`，`npm install` 时自动跑；缺了也能用，只是分数不滚、小条不避边 |
 | `src/scoring/api.js` | 接口、限额、防重复 |
 | `src/scoring/evidence-store.js`、`listen.js` | 收录音、听写模型 |
 | `src/scoring/astra.js`、`scripts/astra-one-call.mjs` | 只用 gpt-6.3-astra 时的评分；不搭网站、一条命令评一段录音 |
@@ -128,8 +131,8 @@
    - `loadImage(task, env, request)` 返回题图的 `Response`。
    - `ctx` 不传也能跑，但用户关掉页面时，正在评的那一步可能被中断，花了钱没存下。
    - 接口抛 `HttpError` 时，入口要接住并按 `error.status` 回 JSON（照 `src/worker.js`）。
-3. 页面照 `public/app.js` 接：录音时 `prepareLiveTake`，停录后 `runScoring`，用 `renderResult` 显示，状态行用 `outcome`。只用 Astra 时不要 `prepareLiveTake`，给 `runScoring` 传 `engine: 'astra'`（从 `/api/tasks` 或 `status` 读）。
-4. 内容安全策略加上 `media-src blob:`（回听要用），权限策略允许麦克风。三家分工还要加 `connect-src wss://<地区>.stt.speech.microsoft.com`。
+3. 页面照 `public/app.js` 接：录音时 `prepareLiveTake`，停录后 `runScoring`，用 `renderResult` 显示，状态行用 `outcome`。成绩单的样式在 `public/style.css` 的“三、批改”；能点的词带 `data-from`、`data-to`、`data-tip`，点击照 `press`、`play` 接。只用 Astra 时不要 `prepareLiveTake`，给 `runScoring` 传 `engine: 'astra'`（从 `/api/tasks` 或 `status` 读）。
+4. 内容安全策略加上 `media-src blob:`（回听要用）、`img-src data:`（✓、✗ 这些记号），权限策略允许麦克风。三家分工还要加 `connect-src wss://<地区>.stt.speech.microsoft.com`；用了分数滚动的，`style-src` 照 `public/_headers` 加那串哈希，换 NumberFlow 版本时跑 `npm run vendor` 会提醒改。
 
 不用 Cloudflare 也行：接口只用标准的 `Request`、`Response`、`fetch` 和一个 D1 样子的数据库对象（`prepare().bind().first()/run()`）。`test/helpers.mjs` 里的 `memoryD1` 就是用 Node 自带 SQLite 做的，照着改成写文件的版本即可。
 

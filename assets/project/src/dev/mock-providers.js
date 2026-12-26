@@ -1,7 +1,7 @@
 // 假的 Azure、OpenAI、Claude：格式和真的一样，内容是编的。离线测试和 npm run demo 用它，一分钱不花。
 // 用假服务只能证明“流程通了、出错时处理得对”，证明不了评分准不准，也证明不了密钥和型号还有效。
 import { publicTasks } from '../materials.js';
-import { sampleTake } from '../../public/dev/sample-take.js';
+import { sampleFlaws, sampleTake } from '../../public/dev/sample-take.js';
 import { TASK_TYPES } from '../../public/shared/policy.js';
 
 const LOCAL = ['localhost', '127.0.0.1', '[::1]'];
@@ -29,18 +29,21 @@ export const mockRubric = band => ({
 });
 const firstWords = (text, n = 5) => (String(text).match(/[A-Za-z0-9'%.,]+/g) || []).slice(0, n).join(' ').replace(/[.,]+$/, '');
 
+// 每句话给一条结论，成绩单上每句后面都有一个 ✓。
 export function mockJudgement({ transcript, source = null, band = 4 }) {
-  const claim = { quote: firstWords(transcript), ...(source === null ? {} : { sourceQuote: firstWords(source) }), status: 'supported', evidence: '与原题一致' };
+  const sentences = String(transcript).split(/(?<=[.!?])\s+/).filter(s => /[A-Za-z0-9]/.test(s)).slice(0, 4);
+  const claims = sentences.map(s => ({ quote: firstWords(s, 30), ...(source === null ? {} : { sourceQuote: firstWords(source) }), status: 'supported', evidence: '与原题一致' }));
   return {
-    rubricEvidence: mockRubric(band), contentBand: band, answerStatus: source === null ? 'relevant' : 'on-topic', claims: [claim], uncertainties: [],
+    rubricEvidence: mockRubric(band), contentBand: band, answerStatus: source === null ? 'relevant' : 'on-topic', claims, uncertainties: [],
     uncertaintyAssessment: { scope: 'none', bandStable: true, reason: '' }, ...(source === null ? { pteOverall: null } : {}),
   };
 }
 
 // 演示用的听写：假模型听不见声音，靠题型和时长认出是哪道题的示例录音。没写 sampleAnswer 的题（你自己加的）跳过。
+// 档位是写死的：说明里有一张“每种题应得多少分”的对照表，对得上就知道整条流程通了。
 function mockListen({ task, seconds }) {
   const sample = publicTasks({ samples: true }).filter(t => t.sampleAnswer).find(t => TASK_TYPES[t.type].label === task || (t.type === 'numbers' && task === 'Number reading drill')
-    ? sampleTake(t.sampleAnswer).seconds === seconds : false);
+    ? [sampleFlaws(t.sampleAnswer), {}].some(flaws => sampleTake(t.sampleAnswer, flaws).seconds === seconds) : false);
   return { speech: sample ? 'english' : 'unintelligible', transcript: sample?.sampleAnswer || '', unclear: [], pronunciationBand: 3.6, fluencyBand: 3.4, pronunciationReason: '个别元音偏短', fluencyReason: '整体连贯，有几处小停顿' };
 }
 

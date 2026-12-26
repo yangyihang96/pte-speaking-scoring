@@ -1,6 +1,7 @@
+# style-src 里的哈希放行 number-flow（分数滚动）自带的那段样式，换版本时 npm run vendor 会提醒你改。
 # connect-src 里的地区要和 AZURE_SPEECH_REGION 一致，不然浏览器连不上识别服务。
 /*
-  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self' wss://australiaeast.stt.speech.microsoft.com; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'sha256-HR6/MuuYfB8aijiNP5MPm3YOR8WqVmL7UkE3Q8OslTs='; img-src 'self' data:; media-src 'self' blob:; connect-src 'self' wss://australiaeast.stt.speech.microsoft.com; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'
   Permissions-Policy: microphone=(self)
   Referrer-Policy: same-origin
   X-Content-Type-Options: nosniff

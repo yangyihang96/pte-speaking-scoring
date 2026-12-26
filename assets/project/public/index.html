@@ -9,24 +9,43 @@
   <script type="module" src="/app.js"></script>
 </head>
 <body>
-  <header class="top">
+  <header class="board">
     <h1>PTE 口语评分</h1>
-    <span id="mock-note" class="tag" hidden>演示模式：评分是假的，不花钱</span>
-    <span id="engine-note" class="tag" hidden>只用 gpt-6.3-astra 评分</span>
-    <button type="button" id="logout" class="quiet" hidden>退出</button>
+    <p id="mock-note" hidden>演示模式：评分是假的，不花钱</p>
+    <p id="engine-note" hidden>只用 gpt-6.3-astra 评分</p>
+    <button type="button" id="find" hidden>换题 <kbd></kbd></button>
+    <button type="button" id="logout" hidden>退出</button>
   </header>
 
-  <form id="login" class="login" hidden>
+  <form id="login" class="slip" hidden>
     <label for="access-key">访问密码</label>
     <input id="access-key" type="password" autocomplete="current-password" required>
     <button type="submit" class="primary">进入</button>
     <p id="login-problem" class="problem" role="alert" hidden></p>
   </form>
 
-  <main id="app" hidden>
-    <nav aria-label="题目"><ul id="tasks" class="tasks"></ul></nav>
-    <div id="practice" class="practice"></div>
+  <!-- 一张横放的试卷：题目列表在密封线外，左半边是题目和作答，右半边是批改。 -->
+  <main id="app" class="paper" hidden>
+    <nav class="margin" aria-label="题目列表"><ul id="tasks" class="tasks"></ul></nav>
+    <p class="seal" aria-hidden="true"><span>密</span><span>封</span><span>线</span></p>
+    <div class="sheet">
+      <header id="heading" class="heading"></header>
+      <div class="left">
+        <section id="question" class="question"></section>
+        <section class="answer">
+          <h3>二、作答</h3>
+          <div id="strip" class="strip"></div>
+          <div id="controls" class="controls"></div>
+          <p id="status" class="status" role="status"></p>
+          <div id="takes"></div>
+        </section>
+      </div>
+      <section id="marking" class="marking"></section>
+      <footer id="pager" class="pager"></footer>
+    </div>
+    <div class="drop-here" aria-hidden="true"><p>松手，存成这道题的录音</p></div>
   </main>
+  <input type="file" id="file" accept="audio/*,.m4a,.mp3,.wav,.webm" hidden>
   <audio id="player" preload="auto"></audio>
 </body>
 </html>
