@@ -45,9 +45,10 @@ test('看图题请求：图片要点和原图都发出去，录音文字放最�
   assert.equal(app.calls.openai.length, 0, '1–4 档只评一次');
 });
 
-test('答案、图片要点、预测笔记不会发到浏览器', () => {
+test('发到浏览器的题目：不带答案、图片要点和预测笔记；只有按笔记估分的题才写估分提示', () => {
   const text = JSON.stringify(publicTasks());
   for (const secret of ['keyFacts', 'pilot', 'two hour limit for each group', 'sampleAnswer']) assert.ok(!text.includes(secret), secret);
+  for (const task of publicTasks()) assert.equal(task.prompt.includes('估分'), task.estimate === true, task.type + ':' + task.id);
 });
 
 test('听写模型没听成：整轮退回 Azure 的文字和档位，照样出分，写明原因', async () => {

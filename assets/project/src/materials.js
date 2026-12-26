@@ -73,5 +73,5 @@ export function findTask(type, id) {
 }
 
 export const publicTasks = ({ samples = false } = {}) => TASKS.map(({ type, id, title, image, source, notes, sampleAnswer }) => ({
-  type, id, title, ...(image ? { image } : {}), prompt: source || '（本题没有原文，只有预测笔记，评出来的是估分。）', ...(samples ? { sampleAnswer } : {}), ...(notes ? { estimate: true } : {}),
+  type, id, title, ...(image ? { image } : {}), prompt: source || (notes ? '（本题没有原文，只有预测笔记，评出来的是估分。）' : ''), ...(samples ? { sampleAnswer } : {}), ...(notes ? { estimate: true } : {}),
 }));
