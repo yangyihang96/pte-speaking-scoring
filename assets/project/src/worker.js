@@ -2,6 +2,7 @@
 import { HttpError, json } from './lib/http.js';
 import { getAccount, login, logout } from './lib/auth.js';
 import { createScoringApi } from './scoring/api.js';
+import { engineOf } from './scoring/versions.js';
 import { findTask, publicTasks } from './materials.js';
 import { isLocalMock, mockAccount, mockEnv, mockFetch } from './dev/mock-providers.js';
 
@@ -11,15 +12,15 @@ const live = createScoringApi({ getAccount, findTask, loadImage });
 const mock = createScoringApi({ getAccount: mockAccount, findTask, loadImage, fetchImpl: mockFetch });
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const { pathname } = new URL(request.url), mocked = isLocalMock(request, env);
     try {
-      if (live.isScoringPath(pathname)) return await (mocked ? mock.handle(request, mockEnv(env)) : live.handle(request, env));
+      if (live.isScoringPath(pathname)) return await (mocked ? mock.handle(request, mockEnv(env), ctx) : live.handle(request, env, ctx));
       if (pathname === '/api/login' && request.method === 'POST') return await login(request, env);
       if (pathname === '/api/logout' && request.method === 'POST') return logout(request);
       if (pathname === '/api/tasks' && request.method === 'GET') {
         if (!mocked && !await getAccount(request, env)) throw new HttpError(401, '请先登录。');
-        return json({ tasks: publicTasks({ samples: mocked }), mock: mocked });
+        return json({ tasks: publicTasks({ samples: mocked }), mock: mocked, engine: engineOf(env) });
       }
       return json({ error: 'Not Found' }, 404);
     } catch (error) {

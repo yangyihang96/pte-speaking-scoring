@@ -45,6 +45,7 @@ main { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 20px; ma
 .usage, .status, .note { color: var(--soft); font-size: 14px; }
 .status:empty { display: none; }
 .problem { color: var(--bad); }
+.reasons { display: grid; gap: 4px; padding: 12px 12px 12px 28px; border-radius: 8px; background: var(--tint); list-style: disc; font-size: 14px; }
 
 .takes { display: grid; gap: 4px; max-height: 240px; overflow-y: auto; }
 .takes button { display: grid; grid-template-columns: minmax(0, 1fr) 56px 48px 40px; align-items: center; gap: 8px; width: 100%; padding: 6px 12px; text-align: left; font-variant-numeric: tabular-nums; }

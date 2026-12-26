@@ -7,7 +7,7 @@
 import { analyzeSamples } from '../shared/audio-activity.js';
 import { EVIDENCE_VERSION, RUBRIC_VERSION, TASK_TYPES } from '../shared/policy.js';
 import { SAMPLE_RATE, sha256Hex, toBase64, toPcm16 } from './pcm.js';
-import { api } from './api.js';
+import { api, authorize } from './api.js';
 import { loadSdk, passesIntegrity, recognizeRecording } from './speech-service.js';
 
 const nothing = () => {};
@@ -38,15 +38,16 @@ export async function prepareRecording(blob, taskType) {
   return { pcm, audio, hash: await sha256Hex(pcm) };
 }
 
-export async function runScoring({ taskType, questionId, live = null, getBlob = null, requestId = crypto.randomUUID(), onStage = nothing, onResult = nothing, onCheckpoint = nothing, isCurrent = () => true }) {
-  const started = Date.now();
-  let prepared = null, speech = null;
+// engine 是服务器用的评分方式（/api/tasks 会告诉页面）：standard 要先由 Azure 识别；astra 只用 gpt-6.3-astra，录音直接交给服务器，这里不加载识别服务。
+export async function runScoring({ taskType, questionId, engine = 'standard', live = null, getBlob = null, requestId = crypto.randomUUID(), onStage = nothing, onResult = nothing, onCheckpoint = nothing, isCurrent = () => true }) {
+  const started = Date.now(), solo = engine === 'astra';
+  let prepared = null, speech = solo ? { events: [], processing: { mode: 'astra' } } : null;
   // live 来自“录完自动评分”。免费识别快用完时停在这里：录音照存，要不要评由用户自己点。
   const take = await Promise.resolve(live).catch(() => null);
   if (take?.quotaLow) throw new Error('本月免费识别快用完了，这一轮没有自动评分；需要时可以手动点评测。');
   if (take?.ok && goodEnough(take.audio, taskType)) {
     prepared = take;
-    if (passesIntegrity(take.speech, take, taskType)) speech = take.speech;
+    if (!solo && passesIntegrity(take.speech, take, taskType)) speech = take.speech;
   }
   if (!prepared) {
     onStage('正在读取录音…');
@@ -64,17 +65,27 @@ export async function runScoring({ taskType, questionId, live = null, getBlob = 
   const identity = { taskType, questionId, audioHash: prepared.hash, duration: prepared.audio.duration };
   const checkpoint = { ...identity, requestId };
   onCheckpoint(checkpoint);
-  onStage(speech ? '录音已识别，正在保存声音证据…' : '正在识别整段录音…');
-  const job = await api('start', { ...versions, ...identity, requestId, ...(speech ? { tokenless: true } : {}) });
+  onStage(solo ? '正在登记这一轮…' : speech ? '录音已识别，正在保存声音证据…' : '正在识别整段录音…');
+  const job = await api('start', { ...versions, ...identity, requestId, engine, ...(speech ? { tokenless: true } : {}) });
   checkpoint.jobId = job.id;
   onCheckpoint(checkpoint);
   if (!isCurrent()) return null;
-  if (job.cached || job.resume) return resumeScoring({ checkpoint, onStage, onResult, onCheckpoint, isCurrent });
+  if (job.cached || job.resume) {
+    // 这段录音 10 分钟内已经登记过一轮。声音证据存下来了就接着评；还没有（多半是上次交录音时断网了），就用同一个编号把录音再交一次。
+    const saved = await api('result', { id: job.id });
+    if (saved.evidence || saved.jobStatus !== 'speech') return resumeScoring({ checkpoint, saved, onStage, onResult, onCheckpoint, isCurrent });
+    if (!isCurrent()) return null;
+  }
 
-  speech ??= await recognizeRecording(sdk, job, prepared, taskType, onStage);
+  speech ??= await recognizeRecording(sdk, job.token ? job : await authorize(), prepared, taskType, onStage);
   if (!isCurrent()) return null;
-  onStage('正在听整段录音：听写文字，评发音和流利度…');
-  const evidence = await api('speech', { id: job.id, pcm: toBase64(prepared.pcm), ...speech });
+  onStage(solo ? '录音已交给模型，正在听写和评分…' : '正在听整段录音：听写文字，评发音和流利度…');
+  let evidence;
+  try { evidence = await api('speech', { id: job.id, pcm: toBase64(prepared.pcm), ...speech }); } catch (error) {
+    // 502 是服务器明说这一步没做成、什么都没存：没有可恢复的东西，别留着“恢复”按钮。再点评测会接着同一轮。
+    if (error.status === 502) onCheckpoint(null);
+    throw error;
+  }
   const heard = Date.now();
   const result = {
     scoringPolicy: RUBRIC_VERSION, ...identity, jobId: job.id, jobStatus: 'speech', assessedAt: new Date().toISOString(),
@@ -86,7 +97,7 @@ export async function runScoring({ taskType, questionId, live = null, getBlob = 
 
   onStage('声音证据已保存，正在核对回答内容…');
   const done = await judgeContent(result, { transcript: evidence.transcript });
-  done.timing = { live: !sdk, soundMs: heard - started, contentMs: Date.now() - heard }; // 本机计时，用来核对快慢
+  done.timing = { engine, live: !solo && !sdk, soundMs: heard - started, contentMs: Date.now() - heard }; // 本机计时，用来核对快慢
   if (isCurrent()) { onResult(done); if (done.status === 'complete') onCheckpoint(null); }
   return done;
 }
@@ -100,11 +111,12 @@ async function judgeContent(result, payload) {
   }
 }
 
-export async function resumeScoring({ checkpoint, onStage = nothing, onResult = nothing, onCheckpoint = nothing, isCurrent = () => true }) {
+// saved：刚读过这一轮的结果就传进来，省一次往返。
+export async function resumeScoring({ checkpoint, saved = null, onStage = nothing, onResult = nothing, onCheckpoint = nothing, isCurrent = () => true }) {
   onStage('正在读取已经保存的结果…');
-  const saved = await api('result', checkpoint.jobId ? { id: checkpoint.jobId } : { requestId: checkpoint.requestId });
+  saved ??= await api('result', checkpoint.jobId ? { id: checkpoint.jobId } : { requestId: checkpoint.requestId });
   if (saved.taskType !== checkpoint.taskType || saved.questionId !== checkpoint.questionId || saved.audioHash !== checkpoint.audioHash) throw new Error('保存的结果和这段录音对不上，已停止恢复。');
-  if (!saved.evidence) throw new Error(saved.error || '声音结果还没有存下来。如果原来的页面还在评，请等一下；否则请重新评测这段录音。');
+  if (!saved.evidence) throw new Error(saved.error || '声音结果还没有存下来。如果原来的页面还在评，请等一下；否则请重新评测这段录音，会接着这一轮再交一次。');
   let result = saved;
   const corrected = checkpoint.transcript; // 用户改过听写文字的那种
   // 上次内容没评成：沿用已存的声音证据另开一轮，只重评内容。

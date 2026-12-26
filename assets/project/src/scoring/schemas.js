@@ -52,6 +52,18 @@ export const LISTEN_SCHEMA = object({
   fluencyReason: text,
 });
 
+// 只用 gpt-6.3-astra 时一次评完（astra.js）：先听写，再声音两项（依据在前、档位在后），最后才是内容。
+export const directSchema = content => object({
+  speech: oneOf(...LISTEN_SPEECH),
+  transcript: text,
+  unclear: list(object({ text, heardAs: list(text) })),
+  pronunciationReason: text,
+  pronunciationBand: { type: 'number' },
+  fluencyReason: text,
+  fluencyBand: { type: 'number' },
+  content,
+});
+
 // Claude 的结构化输出不收 minimum / maximum / maxItems：去掉，改写成文字说明，数值范围由 checks.js 在本地核对。
 export function claudeSchema(value) {
   if (Array.isArray(value)) return value.map(claudeSchema);

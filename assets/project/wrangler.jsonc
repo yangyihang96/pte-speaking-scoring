@@ -8,6 +8,7 @@
   // 上线前：wrangler d1 create speaking-scoring，把返回的编号填到 database_id。本机试流程不用改。
   "d1_databases": [{ "binding": "DB", "database_name": "speaking-scoring", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }],
   // 密钥不写在这里，用 wrangler secret put 一个个存：APP_ACCESS_KEY、SESSION_SECRET、AZURE_SPEECH_KEY、OPENAI_API_KEY、ANTHROPIC_API_KEY。
+  // 只用 gpt-6.3-astra 评分：在 vars 里加 "SCORING_MODE": "astra"，密钥只要 APP_ACCESS_KEY、SESSION_SECRET、OPENAI_API_KEY 三个。取舍见 skill 的 references/astra-only.md。
   "vars": { "SCORING_ENABLED": "true", "AZURE_SPEECH_REGION": "australiaeast" },
   "observability": { "enabled": true }
 }

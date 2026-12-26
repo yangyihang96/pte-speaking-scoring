@@ -8,6 +8,18 @@ const oneDecimal = n => (Number.isInteger(n) ? String(n) : Number(n).toFixed(1))
 const clock = n => Number(n).toFixed(1);
 
 const replayButton = (from, to, label = '') => `<button type="button" class="replay" data-from="${Number(from)}" data-to="${Number(to)}">${label || `${clock(from)}–${clock(to)} 秒`}</button>`;
+
+// 评完以后，状态行该写什么。没有分数时不能只说“评完了”。
+// 声音没过检查要把原因直接写出来：重评时成绩单上留的还是上一次的成绩，原因只有这一行看得到。
+export function outcome(result) {
+  if (!result) return '';
+  if (result.error) return result.error;
+  const total = scoreTotal(result);
+  if (Number.isFinite(total.score)) return '评完了。';
+  if (result.status === 'complete') return '评完了，但这一轮没有总分，原因写在成绩单里。';
+  return result.status === 'needs-evidence-review' ? '这一轮没有分数。' + total.reason : '';
+}
+
 const section = (title, count, body) => (body ? `<details class="detail"><summary>${title}${count ? `<span class="count">${count}</span>` : ''}</summary><div class="detail-body">${body}</div></details>` : '');
 
 // ---------- 分数 ----------
@@ -37,6 +49,12 @@ function scoreNotes(result, total) {
   if (exam?.score != null) notes.push(`真考试（整段）约 ${exam.score} / 90：内容按整段 ${exam.band} / ${exam.max} 算，发音、流利度照用这次的分。`);
   if (result.taskType === 'rs' && result.content?.contentBand === 2 && Number.isFinite(total.contributions.content)) notes.push('内容原分 2 / 3：原句说出一半以上，RS 总分里内容按满分计。');
   return notes.map(note => `<p class="note">${note}</p>`).join('');
+}
+
+// 没出总分时，把内容核对没过的每一条都写出来：只写“待核对”，用户不知道该回听、改听写还是重评。
+function blockers(content, shown) {
+  const reasons = [...new Set(content?.decision?.reasons || [])].filter(text => text && !shown.includes(text));
+  return reasons.length ? `<ul class="reasons">${reasons.map(text => `<li>${escapeHtml(text)}</li>`).join('')}</ul>` : '';
 }
 
 // ---------- 内容核对 ----------
@@ -81,7 +99,18 @@ function listenNote({ listen, status, soundBands: bands, coverage }, manual) {
   return `<p class="note">${gap}内容按${basis}评；发音、流利度${azure ? `由听写模型听整段录音定档${azure}` : '仍按 Azure'}。下面的逐词按钮是 Azure 的识别，用来回听。</p>`;
 }
 
+// 只用 Astra 评的没有逐词时间，也就没有逐词按钮。改放听写文字和模型写的两句依据，不然发音、流利度两个数看不出从哪来。
+function listenedText({ evidence, content }) {
+  const text = content?.transcriptSource === 'manual' ? content.transcript : evidence.transcript, bands = evidence.soundBands;
+  if (!text) return '';
+  const basis = (label, band, reason) => (bands ? `<p><b>${label} ${oneDecimal(band)} / 5</b>　${escapeHtml(reason || '模型没有写依据')}</p>` : '');
+  return section('听写文字和声音依据', `${text.trim().split(/\s+/).length} 词`, `<p class="transcript" lang="en">${escapeHtml(text)}</p>`
+    + basis('发音', bands?.pronunciationBand, bands?.reasons?.pronunciation) + basis('流利度', bands?.fluencyBand, bands?.reasons?.fluency)
+    + '<p class="note">这一轮只用了 gpt-6.3-astra，没有逐词时间，不能点单个词回听；要核对就用上面的“回听”听整段。</p>');
+}
+
 function voiceCheck({ evidence, content }) {
+  if (evidence?.engine === 'astra') return listenedText({ evidence, content });
   if (!evidence?.words?.length) return '';
   const manual = content?.transcriptSource === 'manual';
   const words = evidence.words.map(w => {
@@ -98,7 +127,12 @@ function replaySpots(result) {
 
 function unclearSpots(evidence) {
   const spots = evidence?.transcription?.status === 'needs-review' ? evidence.transcription.segments.slice(0, 3) : [];
-  return spots.length ? `<div class="unclear"><strong>有 ${evidence.transcription.segments.length} 处听不太清，可以回听核对</strong><div>${spots.map(s => replayButton(s.start, s.end, `${clock(s.start)}–${clock(s.end)} 秒${s.text ? ` “<span lang="en">${escapeHtml(String(s.text).slice(0, 24))}</span>”` : ''}`)).join('')}</div></div>` : '';
+  if (!spots.length) return '';
+  const said = s => (s.text ? `“<span lang="en">${escapeHtml(String(s.text).slice(0, 24))}</span>”` : '');
+  // 有时间的给按钮，点了直接回听那一小段；只用 Astra 评的没有时间，只能写出是哪几个词。
+  const timed = spots.every(s => Number.isFinite(s.start) && Number.isFinite(s.end));
+  return `<div class="unclear"><strong>有 ${evidence.transcription.segments.length} 处听不太清，${timed ? '可以回听核对' : '回听整段时留意这几个词'}</strong><div>${spots
+    .map(s => (timed ? replayButton(s.start, s.end, `${clock(s.start)}–${clock(s.end)} 秒${s.text ? ' ' + said(s) : ''}`) : `<span>${said(s)}</span>`)).join('')}</div></div>`;
 }
 
 // ---------- 整张成绩单 ----------
@@ -111,6 +145,7 @@ export function renderResult(result, { change = null } = {}) {
     <div class="parts">${scoreParts(result, total)}</div>
     ${scoreNotes(result, total)}
     ${total.reason && (!scored || total.estimate) ? `<p class="note">${escapeHtml(total.reason)}</p>` : ''}
+    ${scored ? '' : blockers(result.content, total.reason)}
     ${result.error ? `<p class="problem" role="status">${escapeHtml(result.error)}</p>` : ''}
     ${unclearSpots(result.evidence)}
     ${contentCheck(result.content)}${voiceCheck(result)}${replaySpots(result)}

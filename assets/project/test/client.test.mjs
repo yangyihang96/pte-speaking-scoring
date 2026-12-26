@@ -1,29 +1,30 @@
 // 浏览器端：把真的客户端代码接到真的接口代码上跑，只有麦克风、Azure SDK 和三家模型是假的。
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
-import { publicTasks } from '../src/materials.js';
 import { scoreTotal } from '../public/shared/policy.js';
 import { sampleLiveResult } from '../public/dev/sample-take.js';
 import { rescoreContent, resumeScoring, runScoring } from '../public/client/scoring-client.js';
 import { prepareLiveTake } from '../public/client/live-take.js';
-import { renderResult } from '../public/client/result-view.js';
+import { escapeHtml, outcome, renderResult } from '../public/client/result-view.js';
 import { resampler } from '../public/client/pcm.js';
-import { hashOf, listenSays, scoringApp, take } from './helpers.mjs';
+import { hashOf, listenSays, mockJudgement, sampleTasks, scoringApp, take } from './helpers.mjs';
 
 const DI = { taskType: 'di', questionId: 'riverton-commute' };
-const TEXT = publicTasks({ samples: true }).find(t => t.type === 'di').sampleAnswer;
+const TEXT = sampleTasks().find(t => t.type === 'di').sampleAnswer;
 const storage = new Map();
 globalThis.localStorage = { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) };
 beforeEach(() => storage.clear());
 
-// 让页面代码里的 fetch('/api/speaking/…') 直接打到测试里的接口。lose 里的路径会“处理完了但回复丢在路上”。
-function connect(app, { lose = [] } = {}) {
-  const seen = [];
+// 让页面代码里的 fetch('/api/speaking/…') 直接打到测试里的接口。两种断网各断一次：
+// lose 里的路径“服务器处理完了，回复丢在路上”；drop 里的路径“请求根本没送到”。
+function connect(app, { lose = [], drop = [] } = {}) {
+  const seen = [], cut = (list, path) => { if (list.includes(path)) { list.splice(list.indexOf(path), 1); throw new TypeError('network'); } };
   globalThis.fetch = async (url, init = {}) => {
     const path = String(url).replace('/api/speaking/', '');
     seen.push(path);
+    cut(drop, path);
     const { status, data } = await app.call(path, init.body ? JSON.parse(init.body) : undefined);
-    if (lose.includes(path)) { lose.splice(lose.indexOf(path), 1); throw new TypeError('network'); }
+    cut(lose, path);
     return Response.json(data, { status });
   };
   return seen;
@@ -94,6 +95,37 @@ test('声音那一步断网、评测编号也没留住：凭请求编号照样�
   assert.equal(app.calls.listen.length, 1);
 });
 
+test('录音在路上断了、服务器没收到：重新评测就接着同一轮补交，不会卡在“声音结果还没有存下来”', async () => {
+  const app = scoringApp({ listen: listenSays(TEXT) }), live = () => sampleLiveResult(TEXT, { salt: 8 });
+  connect(app, { drop: ['speech'] });
+  await assert.rejects(runScoring({ ...DI, live: live() }), /恢复本轮评测/);
+  const seen = connect(app), result = await runScoring({ ...DI, live: live() });
+  assert.deepEqual(seen, ['start', 'result', 'speech', 'content']);
+  assert.ok(scoreTotal(result).score > 0);
+  assert.equal(app.calls.listen.length, 1);
+  assert.equal(app.DB.raw.prepare('SELECT COUNT(*) AS n FROM speaking_jobs').get().n, 1, '还是同一轮，不多占次数');
+});
+
+test('评内容评到一半断了：5 分钟内先等着，过了就沿用声音证据只重评内容', async () => {
+  const app = scoringApp({ listen: listenSays(TEXT) }), stages = [];
+  connect(app, { lose: ['content'] });
+  let checkpoint = null;
+  await runScoring({ ...DI, live: sampleLiveResult(TEXT, { salt: 9 }), onCheckpoint: c => { checkpoint = c; } });
+  // 改成“还停在评内容”的样子，就像 Worker 跑到一半被掐掉。
+  const stuckFor = minutes => app.DB.raw.prepare("UPDATE speaking_jobs SET status = 'content', result_json = ? WHERE id = ?")
+    .run(JSON.stringify({ startedAt: new Date(Date.now() - minutes * 60000).toISOString() }), checkpoint.jobId);
+  stuckFor(4);
+  let seen = connect(app), result = await resumeScoring({ checkpoint, onStage: text => stages.push(text) });
+  assert.deepEqual([seen, scoreTotal(result).score, outcome(result)], [['result'], null, '']);
+  assert.match(stages.at(-1), /还在评/);
+  stuckFor(6);
+  seen = connect(app);
+  result = await resumeScoring({ checkpoint });
+  assert.deepEqual(seen, ['result', 'start', 'content']);
+  assert.ok(scoreTotal(result).score > 0);
+  assert.equal(app.calls.listen.length, 1);
+});
+
 test('内容评分失败后恢复：沿用声音证据，只重评内容', async () => {
   let down = true;
   const app = scoringApp({ listen: listenSays(TEXT), claude: () => (down ? Response.json({ error: { type: 'billing_error' } }, { status: 402 }) : undefined) });
@@ -130,6 +162,16 @@ test('边录识别不完整：改用整段识别；快速通道没通过就换�
     assert.deepEqual(log.modes, round < 3 ? ['fast', 'standard'] : ['standard'], `第 ${round} 次`);
     assert.ok(scoreTotal(result).score > 0);
   }
+});
+
+test('整段识别的录音在路上断了：补交时另取一次授权，重新识别后接着评', async () => {
+  const app = scoringApp({ listen: listenSays(TEXT) }), live = { ...await sampleLiveResult(TEXT, { salt: 110 }) }, { events, processing } = live.speech;
+  fakeSdk([{ events, processing }, { events, processing }]);
+  connect(app, { drop: ['speech'] });
+  await assert.rejects(runScoring({ ...DI, live: { ...live, speech: null } }), /恢复本轮评测/);
+  const seen = connect(app), result = await runScoring({ ...DI, live: { ...live, speech: null } });
+  assert.deepEqual(seen, ['status', 'start', 'result', 'token', 'speech', 'content']);
+  assert.ok(scoreTotal(result).score > 0);
 });
 
 test('免费识别快用完：自动评分停下来，一次服务都不调用', async () => {
@@ -225,12 +267,13 @@ test('48 kHz 换算成 16 kHz：长度按比例，电平不变', () => {
 // ---------- 成绩单 ----------
 
 test('成绩单：该标的都标出来，模型和用户的文字不会变成网页代码', async () => {
-  for (const { type, id, sampleAnswer, estimate } of publicTasks({ samples: true })) {
+  for (const { type, id, sampleAnswer, estimate } of sampleTasks()) {
     connect(scoringApp({ listen: listenSays(sampleAnswer) }));
     const result = await runScoring({ taskType: type, questionId: id, live: sampleLiveResult(sampleAnswer, { salt: 7 }) }), html = renderResult(result, { change: 3 });
     assert.match(html, new RegExp(`${scoreTotal(result).score}<small> / 90`), type);
     assert.equal(html.includes('估分</span>'), !!estimate);
     assert.match(html, /比上次高 3/);
+    assert.deepEqual([outcome(result), html.includes('class="reasons"')], ['评完了。', false]);
     if (type === 'ra') assert.match(html, /真考试（整段）约 \d+ \/ 90/);
     if (type === 'rs') assert.match(html, /按满分计/);
     const nasty = structuredClone(result);
@@ -238,4 +281,24 @@ test('成绩单：该标的都标出来，模型和用户的文字不会变成�
     if (nasty.content.claims[0]) nasty.content.claims[0].quote = '<script>1</script>';
     assert.ok(!/<img|<script/.test(renderResult(nasty)));
   }
+});
+
+test('没出总分：状态行不说“评完了。”，成绩单把原因一条条列出来', async () => {
+  const claude = { ...mockJudgement({ transcript: TEXT }), claims: [{ quote: 'trains are the most popular', status: 'supported', evidence: 'x' }] };
+  connect(scoringApp({ listen: listenSays(TEXT), claude }));
+  const result = await runScoring({ ...DI, live: sampleLiveResult(TEXT, { salt: 10 }) }), html = renderResult(result), { reasons } = result.content.decision;
+  assert.equal(outcome(result), '评完了，但这一轮没有总分，原因写在成绩单里。');
+  assert.ok(reasons.length > 0);
+  for (const reason of reasons) assert.ok(html.includes(`<li>${escapeHtml(reason)}</li>`), reason);
+  const unheard = { ...result, status: 'needs-evidence-review', content: null, evidence: { ...result.evidence, status: 'needs-review', reason: '识别没有正常完整结束。' } };
+  assert.equal(outcome(unheard), '这一轮没有分数。声音待核对：识别没有正常完整结束。');
+  assert.deepEqual([outcome(null), outcome({ ...result, error: '余额不足' })], ['', '余额不足']);
+});
+
+test('演示模式重新评测：同一道题、同一个编号造出同一段录音，可以反复评', async () => {
+  connect(scoringApp({ listen: listenSays(TEXT) }));
+  const again = () => runScoring({ ...DI, live: sampleLiveResult(TEXT, { salt: 11 }) }), first = await again(), second = await again();
+  assert.equal(first.audioHash, second.audioHash);
+  assert.notEqual(first.jobId, second.jobId);
+  assert.ok(scoreTotal(second).score > 0);
 });

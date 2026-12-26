@@ -1,20 +1,22 @@
 // 纯计算部分：总分公式、声音档位、证据检查、逐词对齐、数字核对、引述核对。
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { contentPoints, readAloudExam, scoreTotal } from '../public/shared/policy.js';
+import { randomBytes } from 'node:crypto';
+import { RUBRIC_VERSION, contentPoints, readAloudExam, scoreTotal } from '../public/shared/policy.js';
 import { assessEvidence, subtract, union } from '../public/shared/speech-evidence.js';
-import { assessBands, bandsReady } from '../public/shared/speech-bands.js';
+import { AZURE_BANDS_VERSION, assessBands, bandsReady } from '../public/shared/speech-bands.js';
 import { analyzeSamples } from '../public/shared/audio-activity.js';
 import { align, raScope } from '../public/shared/text-alignment.js';
 import { checkNumbers } from '../public/shared/number-reading.js';
+import { fromBase64 } from '../src/lib/http.js';
 import { quoteFound } from '../src/scoring/checks.js';
 import { findTask, hashOf, take } from './helpers.mjs';
 
 const HASH = 'a'.repeat(64);
 const scored = (taskType, band, max, pronunciation, fluency, over = {}) => ({
-  scoringPolicy: 'oral-rubric-v3', taskType, questionId: 'q', status: 'complete', audioHash: HASH,
-  evidence: { status: 'scored', alignmentRevision: 'r', soundBands: { version: 'azure-bands-v1', scale: 5, status: 'scored', pronunciationBand: pronunciation, fluencyBand: fluency, audioHash: HASH, alignmentRevision: 'r' }, ...over.evidence },
-  content: { scoringPolicy: 'oral-rubric-v3', taskType, contentBand: band, contentMax: max, answerStatus: 'on-topic', decision: { state: 'finalized', method: 'single-model' }, input: { audioHash: HASH, questionId: 'q' }, ...over.content },
+  scoringPolicy: RUBRIC_VERSION, taskType, questionId: 'q', status: 'complete', audioHash: HASH,
+  evidence: { status: 'scored', alignmentRevision: 'r', soundBands: { version: AZURE_BANDS_VERSION, scale: 5, status: 'scored', pronunciationBand: pronunciation, fluencyBand: fluency, audioHash: HASH, alignmentRevision: 'r' }, ...over.evidence },
+  content: { scoringPolicy: RUBRIC_VERSION, taskType, contentBand: band, contentMax: max, answerStatus: 'on-topic', decision: { state: 'finalized', method: 'single-model' }, input: { audioHash: HASH, questionId: 'q' }, ...over.content },
 });
 
 test('总分：内容 34 + 发音 28 + 流利度 28，三项之和就是总分', () => {
@@ -46,6 +48,12 @@ test('拿别的录音、别的题、别的规则版本来凑，一律不出分',
   assert.equal(scoreTotal({ ...scored('di', 4, 6, 4, 4), scoringPolicy: 'old' }).score, null);
   assert.equal(scoreTotal(scored('di', 4, 6, 4.25, 4)).score, null, '档位最多一位小数');
   assert.equal(scoreTotal(scored('di', 7, 6, 4, 4)).score, null, '超出满分');
+});
+
+test('声音档位的规则升级后，旧成绩照样算得出总分；不认识的版本不算', () => {
+  const total = version => { const result = scored('di', 4, 6, 4, 4); result.evidence.soundBands.version = version; return scoreTotal(result).score; };
+  for (const version of ['azure-bands-v1', 'azure-bands-v2', 'astra-bands-v1']) assert.equal(total(version), 67, version);
+  assert.equal(total('azure-bands-v0'), null);
 });
 
 test('有听不清的地方：说明清楚“不影响档位”才计分', () => {
@@ -103,6 +111,18 @@ test('声音档位：同一份证据永远同一档，越清楚、越连贯档�
   assert.ok(assessBands(good).pronunciationBand - mumbled.pronunciationBand > 2);
   assert.ok(assessBands(good).fluencyBand - halting.fluencyBand > 1);
   assert.ok(halting.replay.some(r => /停顿/.test(r.summary)), '给出可以回听的位置');
+});
+
+test('年份和数字连着读不算卡顿，真的重复照样算', () => {
+  const metrics = text => { const { repeats, restarts } = assessBands(evidenceOf(take(text))).metrics.fluency; return [repeats, restarts]; };
+  assert.deepEqual(metrics('in twenty twenty the share was two two five and in twenty twenty five it was ten percent'), [0, 0]);
+  assert.deepEqual(metrics('in in twenty twenty the share the share was two two five and it was ten percent'), [1, 1]);
+});
+
+test('录音的 base64 解回来一个字节都不差；不是 base64 就报错', () => {
+  const bytes = randomBytes(40001);
+  for (const length of [0, 1, 2, 3, 40001]) assert.deepEqual(Buffer.from(fromBase64(bytes.subarray(0, length).toString('base64'))), bytes.subarray(0, length));
+  assert.throws(() => fromBase64('@@@'));
 });
 
 test('时间段运算', () => {

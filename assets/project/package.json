@@ -8,7 +8,9 @@
     "sdk": "node scripts/copy-speech-sdk.mjs",
     "migrate:local": "wrangler d1 migrations apply DB --local",
     "demo": "npm run migrate:local && wrangler dev --var MOCK_PROVIDERS:true",
+    "demo:astra": "npm run migrate:local && wrangler dev --var MOCK_PROVIDERS:true --var SCORING_MODE:astra",
     "dev": "npm run sdk && npm run migrate:local && wrangler dev",
+    "compare": "node --env-file=.dev.vars scripts/compare-models.mjs",
     "check": "npm test && wrangler deploy --dry-run"
   },
   "dependencies": {

@@ -16,7 +16,7 @@ const TASK_NAMES = {
 const PCM_MARK = '@@listen-pcm@@';
 const round1 = n => Math.round(n * 10) / 10, round2 = n => Math.round(n * 100) / 100;
 const isBand = n => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 5;
-const words = text => String(text || '').toLowerCase().replace(/[‘’ʼ]/g, "'").match(/[a-z0-9]+(?:'[a-z0-9]+)*/g) || [];
+export const words = text => String(text || '').toLowerCase().replace(/[‘’ʼ]/g, "'").match(/[a-z0-9]+(?:'[a-z0-9]+)*/g) || [];
 
 // 听写按要求用数字写数（2019、40%），Azure 写成英文单词（twenty nineteen）：算两份文字像不像时，两边都不计数字。
 const NUMBER_WORDS = new Set('zero oh nought one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand million billion trillion point percent per cent'.split(' '));
@@ -69,6 +69,38 @@ function locate(unclear, transcript, azureWords, owner, pairs) {
   });
 }
 
+// ---------- 请求里和录音有关的部分、听写结果的整理：和“只用 Astra”（astra.js）共用 ----------
+
+export const listenBrief = (taskType, seconds) => ({
+  task: TASK_NAMES[taskType] || 'Speaking practice', ...(Number.isFinite(seconds) ? { seconds: round1(seconds) } : {}),
+  ...(taskType === 'numbers' ? { note: 'The speaker reads separate numbers one after another; separate the numbers in the transcript with "; ".' } : {}),
+});
+
+export const RECORDING_PART = { type: 'input_audio', audio_url: 'data:audio/pcm;base64,' + PCM_MARK, format: { type: 'audio/pcm', sample_rate: 16000 } };
+
+// Workers 免费版每次请求只有 10 毫秒 CPU，JSON.stringify 逐字扫一遍整段录音（40 秒约 1.7 MB）就用掉大半。
+// 所以先序列化不带录音的部分，再把 base64 原文直接接进占位处（它的字符都不需要转义，上传时已经核对过）。
+export const encodeRecording = pcmBase64 => body => {
+  const text = JSON.stringify(body), at = text.indexOf(PCM_MARK);
+  return text.slice(0, at) + pcmBase64 + text.slice(at + PCM_MARK.length);
+};
+
+// 听写结果能不能用：不能用就给出 problem，能用就整理成统一的样子。bands 为 null 表示档位超出 0–5，不能采用。
+export function readListening(value) {
+  if (typeof value?.transcript !== 'string' || !Array.isArray(value.unclear) || !LISTEN_SPEECH.includes(value.speech)) return { problem: 'invalid-output' };
+  if (value.speech !== 'english') return { problem: 'speech-' + value.speech };
+  const transcript = value.transcript.replace(/\s+/g, ' ').trim(), heard = words(transcript);
+  if (!heard.length || transcript.length > 8000) return { problem: heard.length ? 'transcript-too-long' : 'empty-transcript' };
+  const unclear = value.unclear.filter(u => typeof u?.text === 'string' && u.text.trim() && transcript.includes(u.text.trim())).slice(0, 12)
+    .map(u => ({ text: u.text.trim(), heardAs: (Array.isArray(u.heardAs) ? u.heardAs : []).filter(x => typeof x === 'string' && x.trim()).slice(0, 3).map(x => x.trim().slice(0, 120)) }));
+  const reason = x => (typeof x === 'string' ? x.trim().slice(0, 120) : '');
+  const bands = isBand(value.pronunciationBand) && isBand(value.fluencyBand) ? {
+    version: LISTEN_BANDS_VERSION, scale: 5, status: 'scored', pronunciationBand: round1(value.pronunciationBand), fluencyBand: round1(value.fluencyBand),
+    reasons: { pronunciation: reason(value.pronunciationReason), fluency: reason(value.fluencyReason) },
+  } : null;
+  return { transcript, heard, unclear, bands };
+}
+
 export async function listenToRecording(ctx, { evidence, pcmBase64, seconds, taskType, jobId }) {
   const { env } = ctx, { model, effort, tier, off } = modelSettings(env).listen, started = Date.now();
   const done = (status, extra = {}) => {
@@ -77,25 +109,15 @@ export async function listenToRecording(ctx, { evidence, pcmBase64, seconds, tas
   };
   if (off) return done('skipped', { reason: 'disabled', ms: 0 });
 
-  const brief = {
-    task: TASK_NAMES[taskType] || 'Speaking practice', seconds: round1(seconds),
-    ...(taskType === 'numbers' ? { note: 'The speaker reads separate numbers one after another; separate the numbers in the transcript with "; ".' } : {}),
-  };
   const payload = {
     model, reasoning: { effort }, service_tier: tier, store: false, max_output_tokens: 6000, instructions: LISTEN_RULES,
-    input: [{ role: 'user', content: [
-      { type: 'input_text', text: JSON.stringify(brief) },
-      { type: 'input_audio', audio_url: 'data:audio/pcm;base64,' + PCM_MARK, format: { type: 'audio/pcm', sample_rate: 16000 } },
-    ] }],
+    input: [{ role: 'user', content: [{ type: 'input_text', text: JSON.stringify(listenBrief(taskType, seconds)) }, RECORDING_PART] }],
     text: { format: { type: 'json_schema', name: 'speech_listen_v1', strict: true, schema: LISTEN_SCHEMA } },
   };
-  // Workers 免费版每次请求只有 10 毫秒 CPU，JSON.stringify 逐字扫一遍整段录音（40 秒约 1.7 MB）就用掉大半。
-  // 所以先序列化不带录音的部分，再把 base64 原文直接接进占位处（它的字符都不需要转义，上传时已经核对过）。
-  const encode = body => { const text = JSON.stringify(body), at = text.indexOf(PCM_MARK); return text.slice(0, at) + pcmBase64 + text.slice(at + PCM_MARK.length); };
 
   let response, data = null, value = null;
   try {
-    response = await postOpenAI(ctx, payload, { timeoutMs: Math.round(45000 + 250 * seconds), encode });
+    response = await postOpenAI(ctx, payload, { timeoutMs: Math.round(45000 + 250 * seconds), encode: encodeRecording(pcmBase64) });
   } catch (error) {
     return done('fallback', { reason: ['TimeoutError', 'AbortError'].includes(error?.name) ? 'timeout' : 'connection' });
   }
@@ -108,10 +130,8 @@ export async function listenToRecording(ctx, { evidence, pcmBase64, seconds, tas
 
   const meta = { tier: data?.service_tier || payload.service_tier, returnedModel: data?.model || model, usage: openaiUsage(data, response) };
   if (data?.status !== 'completed') return done('fallback', { reason: 'incomplete', ...meta });
-  if (typeof value?.transcript !== 'string' || !Array.isArray(value.unclear) || !LISTEN_SPEECH.includes(value.speech)) return done('fallback', { reason: 'invalid-output', ...meta });
-  if (value.speech !== 'english') return done('fallback', { reason: 'speech-' + value.speech, ...meta });
-  const transcript = value.transcript.replace(/\s+/g, ' ').trim(), heard = words(transcript);
-  if (!heard.length || transcript.length > 8000) return done('fallback', { reason: heard.length ? 'transcript-too-long' : 'empty-transcript', ...meta });
+  const { problem, transcript, heard, unclear, bands } = readListening(value);
+  if (problem) return done('fallback', { reason: problem, ...meta });
 
   // 和 Azure 几乎对不上（只回了几个词，或写出录音里没有的内容）：这一轮不信它。
   const azureWords = evidence.words || [], azure = [], owner = [];
@@ -120,26 +140,20 @@ export async function listenToRecording(ctx, { evidence, pcmBase64, seconds, tas
   const agreement = pairs && longest ? Math.round(100 * pairs.filter(([i]) => !isNumber(heard[i])).length / longest) / 100 : null;
   if (agreement !== null && longest >= 6 && agreement < 0.3) return done('fallback', { reason: 'low-agreement', agreement, ...meta });
 
-  const unclear = value.unclear.filter(u => typeof u?.text === 'string' && u.text.trim() && transcript.includes(u.text.trim())).slice(0, 12)
-    .map(u => ({ text: u.text.trim(), heardAs: (Array.isArray(u.heardAs) ? u.heardAs : []).filter(x => typeof x === 'string' && x.trim()).slice(0, 3).map(x => x.trim().slice(0, 120)) }));
   const segments = locate(unclear, transcript, azureWords, owner, pairs);
   evidence.azure = { transcript: evidence.transcript, transcription: evidence.transcription };
   evidence.transcript = transcript;
   evidence.transcriptSource = 'listen';
   evidence.transcription = { status: segments.length ? 'needs-review' : 'screen-passed', method: 'listen-unclear-1', notPronunciationScore: true, segments };
 
-  const bandsOk = isBand(value.pronunciationBand) && isBand(value.fluencyBand);
-  if (bandsOk) {
-    const before = evidence.soundBands, reason = x => (typeof x === 'string' ? x.trim().slice(0, 120) : '');
+  if (bands) {
+    const before = evidence.soundBands;
     evidence.soundBands = {
-      version: LISTEN_BANDS_VERSION, scale: 5, status: 'scored', pronunciationBand: round1(value.pronunciationBand), fluencyBand: round1(value.fluencyBand),
-      audioHash: evidence.audioHash, alignmentRevision: evidence.alignmentRevision,
-      reasons: { pronunciation: reason(value.pronunciationReason), fluency: reason(value.fluencyReason) },
-      replay: before?.replay || [],
+      ...bands, audioHash: evidence.audioHash, alignmentRevision: evidence.alignmentRevision, replay: before?.replay || [],
       ...(before ? { metrics: before.metrics, azure: { version: before.version, pronunciationBand: before.pronunciationBand, fluencyBand: before.fluencyBand } } : {}),
     };
   }
-  return done('ok', { ...meta, agreement, unclear: segments.length, bands: bandsOk ? 'listen' : 'azure' });
+  return done('ok', { ...meta, agreement, unclear: segments.length, bands: bands ? 'listen' : 'azure' });
 }
 
 // Azure 只差“有一段说话没对上词”（多半是拖长的 um 或吞掉的小词）时，也请模型听一遍；听成了就由它补上，照常计分。

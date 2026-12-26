@@ -1,6 +1,6 @@
 // 向 OpenAI 和 Claude 发请求的公共部分：发请求、存原始回复、把失败归类。
 //
-// 失败分三类，只看状态码和错误类型，不去解析错误文字：
+// 失败分三类，按状态码、错误类型和错误码判断（只有 Claude 的两种“钱的问题”没有错误码，要认官方写明的固定开头）：
 //   连不上、限流、服务忙、密钥失效、拒答  → switchable：调用方可以换另一家，并在结果里记下原因
 //   余额、付款、花费上限                 → 照实报告，不换：换了等于替用户多花另一家的钱
 //   输出被截断、格式不对                 → 不重试也不换：重跑只会再花一次钱，多半是说明或上限的问题
@@ -58,34 +58,46 @@ export function openaiUsage(data, response) {
   const u = data?.usage || {};
   return {
     requestId: response.headers.get('x-request-id') || null,
-    inputTokens: count(u.input_tokens), cachedInputTokens: count(u.input_tokens_details?.cached_tokens), audioTokens: count(u.input_tokens_details?.audio_tokens),
+    inputTokens: count(u.input_tokens), cachedInputTokens: count(u.input_tokens_details?.cached_tokens), cacheWriteTokens: count(u.input_tokens_details?.cache_write_tokens), audioTokens: count(u.input_tokens_details?.audio_tokens),
     outputTokens: count(u.output_tokens), reasoningTokens: count(u.output_tokens_details?.reasoning_tokens),
   };
 }
 
+// OpenAI 把余额用完、花费上限到顶也放在 429 里，和真正的限流混在一起，要看 code 和 type 才分得开：
+//   credit_balance_exhausted、organization / project / api_key_spend_limit_exceeded、organization_usage_limit_exceeded、insufficient_quota → 钱的问题
+//   rate_limit_exceeded、slow_down → 限流，等一会儿就好
+const OPENAI_BILLING = /quota|credit|billing|spend_limit|usage_limit/i;
 export function openaiFailure(status, error) {
-  const code = String(error?.error?.code || error?.error?.type || '');
-  if (status === 402 || /quota|credit|billing/i.test(code)) return 'credits-exhausted';
+  const { code, type } = error?.error || {};
+  if (status === 402 || OPENAI_BILLING.test(`${code || ''} ${type || ''}`)) return 'credits-exhausted';
   return status === 429 ? 'rate-limit' : status >= 500 ? 'service-unavailable' : 'http-' + status;
 }
 
-export async function askOpenAI(ctx, { jobId, purpose, model, effort, tier, instructions, input, schemaName, schema }) {
+// gpt-6.2 以后的型号（包括 6.3 Astra）把顶层 instructions 接在 input 后面，每次都按原价算。
+// 想让长说明吃到缓存价，得把它放进 input 最前面的 developer 消息，再打上标记；mode: explicit 表示只缓存打了标记的这一段。
+// 不写 mode 的话，录音和图也会被写进缓存，这部分按 1.25 倍收，下次又用不上。https://developers.openai.com/api/docs/guides/prompt-caching
+const cachedRules = (instructions, input) => ({
+  prompt_cache_options: { mode: 'explicit' },
+  input: [{ role: 'developer', content: [{ type: 'input_text', text: instructions, prompt_cache_breakpoint: { mode: 'explicit' } }] }, ...(typeof input === 'string' ? [{ role: 'user', content: input }] : input)],
+});
+
+export async function askOpenAI(ctx, { jobId, purpose, model, effort, tier, cacheRules = false, instructions, input, schemaName, schema, maxOutputTokens = 3000, timeoutMs = 60000, encode, kept = KEPT }) {
   const payload = {
-    model, reasoning: { effort }, service_tier: tier, store: false, max_output_tokens: 3000, instructions, input,
+    model, reasoning: { effort }, service_tier: tier, store: false, max_output_tokens: maxOutputTokens, ...(cacheRules ? cachedRules(instructions, input) : { instructions, input }),
     text: { format: { type: 'json_schema', name: schemaName, strict: true, schema } },
   };
   let response;
   try {
-    response = await postOpenAI(ctx, payload, { timeoutMs: 60000 });
+    response = await postOpenAI(ctx, payload, { timeoutMs, encode });
   } catch (error) {
     await saveFailure(ctx.env, jobId, 'openai', purpose, { stage: 'connection', type: String(error?.name || '') });
-    throw new ProviderError('内容服务超时或连接中断，' + KEPT, { reason: 'connection', switchable: true });
+    throw new ProviderError('内容服务超时或连接中断，' + kept, { reason: 'connection', switchable: true });
   }
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
     const reason = openaiFailure(response.status, error), broke = reason === 'credits-exhausted';
-    await saveFailure(ctx.env, jobId, 'openai', purpose, { stage: 'http', status: response.status, reason, code: String(error?.error?.code || '') });
-    throw new ProviderError(broke ? 'OpenAI 余额或额度不足，未改用其他来源；' + KEPT : `OpenAI 内容服务暂不可用（${response.status}），` + KEPT, { reason, switchable: !broke });
+    await saveFailure(ctx.env, jobId, 'openai', purpose, { stage: 'http', status: response.status, reason, code: String(error?.error?.code || ''), type: String(error?.error?.type || '') });
+    throw new ProviderError(broke ? 'OpenAI 余额或额度不足，未改用其他来源；' + kept : `OpenAI 内容服务暂不可用（${response.status}），` + kept, { reason, switchable: !broke });
   }
   let data = null, value = null;
   try {
@@ -102,7 +114,11 @@ export async function askOpenAI(ctx, { jobId, purpose, model, effort, tier, inst
 const claudeHeaders = env => ({ 'content-type': 'application/json', 'anthropic-version': '2023-06-01', 'x-api-key': env.ANTHROPIC_API_KEY });
 const systemBlock = instructions => [{ type: 'text', text: instructions, cache_control: { type: 'ephemeral' } }];
 const outputFormat = schema => ({ type: 'json_schema', schema: claudeSchema(schema) });
-const BILLING = f => f.status === 402 || f.type === 'billing_error' || f.code === 'enforced_spend_limit_reached';
+// 付款失败是 402，每月层级上限是 429 加错误码；自己设的花费上限和预付余额用完却是普通的 400，没有错误码，只能认这两句开头：
+//   https://platform.claude.com/docs/en/api/rate-limits#setting-your-own-spend-limit
+//   https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers
+const OUT_OF_MONEY = /^(You have reached your specified (workspace )?API usage limits|Your credit balance is too low)/i;
+const BILLING = f => f.status === 402 || f.type === 'billing_error' || f.code === 'enforced_spend_limit_reached' || ([400, 429].includes(f.status) && OUT_OF_MONEY.test(f.message));
 
 export async function askClaude(ctx, { jobId, purpose, instructions, content, schema }) {
   const { env, fetch } = ctx, { model, effort } = modelSettings(env).claude;

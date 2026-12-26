@@ -2,13 +2,13 @@
 import { TASK_TYPES, scoreTotal } from './shared/policy.js';
 import { monthUsage } from './client/api.js';
 import { prepareLiveTake } from './client/live-take.js';
-import { escapeHtml, renderResult } from './client/result-view.js';
+import { escapeHtml, outcome, renderResult } from './client/result-view.js';
 import { rescoreContent, resumeScoring, runScoring } from './client/scoring-client.js';
 import { allTakes, deleteTake, saveTake } from './client/take-store.js';
 import { wavFile } from './client/pcm.js';
 
 const $ = id => document.getElementById(id), AUTO = 'speaking-auto-score';
-const state = { tasks: [], mock: false, takes: [], task: null, takeId: null, recording: null, busy: null, status: '' };
+const state = { tasks: [], mock: false, engine: 'standard', takes: [], task: null, takeId: null, recording: null, busy: null, status: '' };
 const keyOf = task => `${task.type}:${task.id}`;
 const takesOf = task => state.takes.filter(take => take.task === keyOf(task));
 const scoreOf = take => (take?.result ? scoreTotal(take.result).score : null);
@@ -28,6 +28,7 @@ async function start() {
   $('login').hidden = true;
   $('app').hidden = false;
   $('mock-note').hidden = !state.mock;
+  $('engine-note').hidden = state.engine !== 'astra';
   $('logout').hidden = state.mock;
   render();
 }
@@ -57,7 +58,7 @@ function renderPractice() {
   const { task, recording, busy } = state, type = TASK_TYPES[task.type], takes = takesOf(task), take = currentTake(), index = takes.indexOf(take);
   const heard = ['rs', 'rl', 'sgd', 'rts', 'asq'].includes(task.type), working = !!(recording || busy);
   const previous = scoreOf(takes.slice(index + 1).find(t => scoreOf(t) !== null)), now = scoreOf(take);
-  const usage = monthUsage(), unfinished = take?.checkpoint && !busy;
+  const usage = state.engine === 'astra' ? null : monthUsage(), unfinished = take?.checkpoint && !busy;
   const prompt = task.image ? `<img src="${escapeHtml(task.image)}" alt="${escapeHtml(task.title)}">` : `<p lang="en" class="prompt">${escapeHtml(task.prompt)}</p>`;
   $('practice').innerHTML = `
     <h2>${escapeHtml(task.title)} <small>${escapeHtml(type.label)} · 最长 ${type.maxSeconds} 秒</small></h2>
@@ -65,7 +66,7 @@ function renderPractice() {
     <div class="recorder">
       <button type="button" class="primary" data-do="${recording ? 'stop' : 'record'}" ${busy ? 'disabled' : ''}>${recording ? '停止录音' : '开始录音'}</button>
       ${recording ? '<output id="timer">0 秒</output>' : ''}
-      ${state.mock && !recording ? `<button type="button" data-do="sample" ${busy ? 'disabled' : ''}>用示例录音试流程</button>` : ''}
+      ${state.mock && task.sampleAnswer && !recording ? `<button type="button" data-do="sample" ${busy ? 'disabled' : ''}>用示例录音试流程</button>` : ''}
       <label class="auto"><input type="checkbox" data-do="auto" ${autoScore() ? 'checked' : ''}> 录完自动评分</label>
       ${usage ? `<span class="usage">本月识别 ${Math.round(usage.usedSeconds / 60)} / ${Math.round(usage.limitSeconds / 60)} 分钟</span>` : ''}
     </div>
@@ -96,7 +97,8 @@ async function record() {
   // 关掉浏览器的降噪和自动增益：它们会吞掉弱读和句尾，影响发音判断。
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); }
   catch { say('没有拿到麦克风，请在浏览器地址栏旁边允许使用麦克风。'); return; }
-  const live = autoScore() && !state.mock ? prepareLiveTake({ stream, maxSeconds }) : null;
+  // 边录边识别只有 Azure 用得上；只用 Astra 时等录完再整段交过去。
+  const live = autoScore() && !state.mock && state.engine !== 'astra' ? prepareLiveTake({ stream, maxSeconds }) : null;
   const recorder = new MediaRecorder(stream), parts = [], started = Date.now();
   recorder.ondataavailable = event => { if (event.data.size) parts.push(event.data); };
   recorder.onerror = () => live?.cancel();
@@ -120,23 +122,35 @@ async function record() {
   };
 }
 
-async function sample() {
+// 演示模式的假录音：同一道题、同一个编号，永远造出同一段。编号记在录音上，重新评测时才能再造一份一样的识别结果。
+async function sampleLive(task, salt) {
   const { sampleLiveResult } = await import('./dev/sample-take.js'); // 只有演示模式才会加载
-  const live = await sampleLiveResult(state.task.sampleAnswer, { salt: 1 + Math.floor(Math.random() * 30000) });
-  await keep(state.task, wavFile(live.pcm), live.audio.duration, live, true);
+  return sampleLiveResult(task.sampleAnswer, { salt });
 }
 
-async function keep(task, blob, seconds, live, score) {
-  const take = { id: crypto.randomUUID(), task: keyOf(task), createdAt: new Date().toISOString(), seconds, blob, result: null, checkpoint: null };
+async function sample() {
+  const { task } = state, sampleSalt = 1 + Math.floor(Math.random() * 30000), live = await sampleLive(task, sampleSalt);
+  await keep(task, wavFile(live.pcm), live.audio.duration, live, true, { sampleSalt });
+}
+
+async function keep(task, blob, seconds, live, score, extra = {}) {
+  const take = { id: crypto.randomUUID(), task: keyOf(task), createdAt: new Date().toISOString(), seconds, blob, result: null, checkpoint: null, ...extra };
   state.takes.unshift(take);
   state.takeId = take.id;
   say('录音已保存在这台设备上。');
   try { await saveTake(take); } catch (error) { say(error.message); }
-  if (score) await evaluate(take, options => runScoring({ ...options, live, getBlob: async () => take.blob }));
-  else render();
+  render();
+  if (score) await scoreTake(take, live);
 }
 
 // ---------- 评分 ----------
+
+async function scoreTake(take, live = null) {
+  // 演示模式没有真的识别服务，麦克风录的声音没人听得懂；示例录音能照原样再造一份识别结果，所以可以反复评。
+  if (state.mock && !take.sampleSalt) { say('演示模式只能评“用示例录音试流程”录的那些；麦克风录的已经保存，可以回听。'); return; }
+  const again = state.mock && !live ? sampleLive(state.tasks.find(task => keyOf(task) === take.task), take.sampleSalt) : live;
+  await evaluate(take, options => runScoring({ ...options, engine: state.engine, live: again, getBlob: async () => take.blob }));
+}
 
 async function evaluate(take, run) {
   if (state.busy) return;
@@ -151,7 +165,8 @@ async function evaluate(take, run) {
       // 重评没评完时，不要用半截结果盖掉上一次完整的成绩。
       onResult: value => { if (value.status !== 'complete' && take.result?.status === 'complete') return; take.result = value; save(); render(); },
     });
-    say(result?.error || (result?.status === 'complete' ? '评完了。' : ''));
+    const line = outcome(result);
+    if (line) say(line); // 没有新结论时留着流程自己写的那句，比如“内容还在评，过一会儿再点恢复”
   } catch (error) {
     say(error.message);
   } finally {
@@ -178,7 +193,7 @@ async function play(from = 0, to = Infinity) {
 const actions = {
   record, sample, play: () => play(),
   stop: () => state.recording?.finish?.(),
-  score: () => { const take = currentTake(); evaluate(take, options => runScoring({ ...options, getBlob: async () => take.blob })); },
+  score: () => scoreTake(currentTake()),
   resume: () => { const take = currentTake(); evaluate(take, options => resumeScoring({ ...options, checkpoint: take.checkpoint })); },
   delete: async () => {
     const take = currentTake();

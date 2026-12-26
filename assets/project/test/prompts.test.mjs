@@ -15,13 +15,15 @@ test('发给模型的说明没有在不换版本号的情况下变动', () => {
     [POLICY.notesEstimate]: fingerprint(prompts.oralInstructions({ notes: true })),
     [POLICY.reading]: fingerprint(prompts.READING_RULES),
     [POLICY.listen]: fingerprint(prompts.LISTEN_RULES),
+    [POLICY.direct]: fingerprint(prompts.directInstructions({ type: 'di', facts: true }) + prompts.directInstructions({ type: 'rl' }) + prompts.directInstructions({ type: 'sgd', notes: true })),
   }, FINGERPRINTS);
 });
 
 const FINGERPRINTS = {
-  'di-content-evidence-v14': '2fc7ef577df65d16',
-  'oral-content-evidence-v5': '87a2df0ace668186',
-  'sgd-notes-estimate-v1': 'c08de2a858e201ac',
+  'di-content-evidence-v15': 'd3e2e05afa097d43',
+  'oral-content-evidence-v6': '2686e350ef72715b',
+  'sgd-notes-estimate-v2': 'dbe3dfa1c3d53317',
   'oral-reading-claude-v1': '0565bd1400f7c9b0',
   'astra-listen-1': 'b6be35f582f68348',
+  'astra-direct-2': '08694f0dc827046c',
 };

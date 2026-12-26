@@ -9,6 +9,9 @@
 //   POST /api/speaking/result        只读已存的结果，绝不会触发新的模型调用
 //
 // 一次评测的状态：speech（等声音）→ content（正在评内容）→ complete；出错是 failed，授权都没拿到是 unstarted（不占次数）。
+// 停在 content 太久的（评到一半页面断开了），读结果时按 failed 算，用户就能沿用声音证据重评内容。
+//
+// 只用 gpt-6.3-astra 时（SCORING_MODE=astra）接口不变，只是不发 Azure 授权，speech 那一步连内容也一起评了（见 astra.js）。
 import { EVIDENCE_VERSION, RUBRIC_VERSION, TASK_TYPES } from '../../public/shared/policy.js';
 import { HttpError, base64, json, readJson, requireSameOrigin, sha256Id } from '../lib/http.js';
 import { copyEvidence, getEvidence, publicEvidence, receiveSpeech } from './evidence-store.js';
@@ -16,11 +19,14 @@ import { scoreContent } from './content.js';
 import { azureToken, checkClaude } from './providers.js';
 import { describeImageInstructions } from './prompts.js';
 import { DESCRIBE_IMAGE_SCHEMA } from './schemas.js';
-import { azureRegion, scoringReady } from './versions.js';
+import { astraOnly, azureRegion, engineOf, scoringReady } from './versions.js';
 
 const PREFIX = '/api/speaking/';
 const ID = /^[a-zA-Z0-9-]{16,80}$/, HASH = /^[a-f0-9]{64}$/;
 const DUPLICATE_WINDOW_MS = 10 * 60 * 1000;
+// 评内容最慢的一种是两家首评、复核、裁定各等满 60 秒，也不到 5 分钟；超过这么久还没结果，就是中途断了。
+const CONTENT_STALLED_MS = 5 * 60 * 1000;
+const SWITCHED = '评分方式已经更换，请刷新页面再评测；录音和历史成绩都会保留。';
 
 // getAccount(request, env) → { id, isOwner } 或 null，换成你自己的登录系统。
 // findTask(type, id)       → 题目材料，格式见 references/materials.md。
@@ -28,7 +34,8 @@ const DUPLICATE_WINDOW_MS = 10 * 60 * 1000;
 export function createScoringApi({ getAccount, findTask, loadImage, fetchImpl = (...args) => fetch(...args) }) {
   const isScoringPath = path => path.startsWith(PREFIX);
 
-  async function handle(request, env) {
+  // lifetime 是 Worker 入口的第三个参数（带 waitUntil 的那个）。
+  async function handle(request, env, lifetime = null) {
     const path = new URL(request.url).pathname.slice(PREFIX.length);
     const ctx = { env, fetch: fetchImpl };
     const account = await getAccount(request, env);
@@ -37,7 +44,7 @@ export function createScoringApi({ getAccount, findTask, loadImage, fetchImpl = 
     if (!account.isOwner) throw new HttpError(403, 'AI 评测目前仅向站主开放。');
 
     if (request.method === 'GET') {
-      if (path === 'status') return json({ enabled: scoringReady(env), ...await usage(env, account.id), reason: scoringReady(env) ? '' : 'AI 评分还没有开启，录音照常保存。' });
+      if (path === 'status') return json({ enabled: scoringReady(env), engine: engineOf(env), ...await usage(env, account.id), reason: scoringReady(env) ? '' : 'AI 评分还没有开启，录音照常保存。' });
       if (path === 'claude-check') return json(await checkClaude(ctx, describeImageInstructions({ facts: true }), DESCRIBE_IMAGE_SCHEMA));
       throw new HttpError(404, 'Not Found');
     }
@@ -47,14 +54,17 @@ export function createScoringApi({ getAccount, findTask, loadImage, fetchImpl = 
     if (!scoringReady(env)) throw new HttpError(503, 'AI 评分暂不可用，请保留录音。');
     if (path === 'token') return issueToken(ctx, account);
     if (path === 'start') return start(ctx, await readJson(request), account);
-    if (path === 'speech') return receiveSpeech(ctx, request, account);
-    if (path === 'content') return content(ctx, await readJson(request), account, request);
+    // 用户关页面、断网时，没回完的请求可能马上被掐掉：模型的钱花了，结果却没存。登记给 waitUntil，断开后最多还能跑 30 秒，多数能评完存好。
+    const keepGoing = work => { lifetime?.waitUntil(work.catch(() => {})); return work; };
+    if (path === 'speech') return keepGoing(receiveSpeech(ctx, request, account, { loadTask: id => savedTask(env, id), loadPicture: (id, task) => readImage(env, id, task, request) }));
+    if (path === 'content') return keepGoing(content(ctx, await readJson(request), account, request));
     throw new HttpError(404, 'Not Found');
   }
 
   // ---------- token ----------
 
   async function issueToken(ctx, account) {
+    if (astraOnly(ctx.env)) throw new HttpError(409, SWITCHED); // 只有没刷新的旧页面才会来要
     const token = await azureToken(ctx, azureRegion(ctx.env));
     if (!token) throw new HttpError(502, '发音服务暂未连接；录音照常保存，录完后会改用整段识别。');
     // Azure 免费档每月 5 小时。同一份录音只识别一次，所以按“不同录音”的时长相加估算本月用量。
@@ -70,6 +80,8 @@ export function createScoringApi({ getAccount, findTask, loadImage, fetchImpl = 
     const { env } = ctx;
     // 开着没刷新的旧页面发的是旧规则：在占次数、连 Azure 之前就挡下来。
     if (body.scoringPolicy !== RUBRIC_VERSION || body.evidenceVersion !== EVIDENCE_VERSION) throw new HttpError(409, '评分页面已更新，请刷新页面再评测；原录音和历史成绩都会保留。');
+    // 只重评内容不受影响：声音证据是哪种方式评出来的都能接着用。
+    if (body.contentOnly !== true && (body.engine || 'standard') !== engineOf(env)) throw new HttpError(409, SWITCHED);
     const type = TASK_TYPES[body.taskType], task = type && typeof body.questionId === 'string' ? findTask(body.taskType, body.questionId) : null;
     if (!task) throw new HttpError(400, '题目不在本站题库中。');
     const questionKey = body.taskType + ':' + body.questionId, contentOnly = body.contentOnly === true;
@@ -116,8 +128,8 @@ export function createScoringApi({ getAccount, findTask, loadImage, fetchImpl = 
       await copyEvidence(env, previousJob.id, id);
       return json({ id, contentOnly: true });
     }
-    // 边录边识别时声音已经识别完了，不用再取授权，省一次往返。
-    if (body.tokenless === true) return json({ id, tokenless: true });
+    // 边录边识别时声音已经识别完了，不用再取授权，省一次往返；只用 Astra 时根本不需要。
+    if (body.tokenless === true || astraOnly(env)) return json({ id, tokenless: true });
     const token = await azureToken(ctx, azureRegion(env));
     if (!token) return fail(env, id, '发音服务暂不可用，还没有开始评分；本轮不占次数。', 'unstarted');
     return json({ id, token, region: azureRegion(env) });
@@ -142,7 +154,8 @@ export function createScoringApi({ getAccount, findTask, loadImage, fetchImpl = 
     if (evidence?.status !== 'scored') throw new HttpError(409, '本轮声音证据尚未通过完整性检查，请先回听待核对位置。');
     // 不是用户改过的文字，就必须和证据里存的一字不差：防止页面拿别的文字来评分。
     if (!manual && transcript !== evidence.transcript) throw new HttpError(409, '内容转写与本轮声音证据不一致。');
-    const claimed = await env.DB.prepare("UPDATE speaking_jobs SET status = 'content' WHERE id = ? AND status = 'speech'").bind(job.id).run();
+    const claimed = await env.DB.prepare("UPDATE speaking_jobs SET status = 'content', result_json = ? WHERE id = ? AND status = 'speech'")
+      .bind(JSON.stringify({ startedAt: new Date().toISOString() }), job.id).run();
     if (!claimed.meta?.changes) throw new HttpError(409, '本次内容正在评测，请勿重复提交。');
 
     try {
@@ -158,9 +171,9 @@ export function createScoringApi({ getAccount, findTask, loadImage, fetchImpl = 
 
   async function readImage(env, jobId, task, request) {
     const response = await loadImage(task, env, request).catch(() => null), type = (response?.headers.get('content-type') || '').split(';')[0];
-    if (!response?.ok || !/^image\/(webp|png|jpeg)$/.test(type)) throw new Error('本题图片暂未加载，没有调用内容模型；声音证据已保留。');
+    if (!response?.ok || !/^image\/(webp|png|jpeg)$/.test(type)) throw new HttpError(502, '本题图片没有读出来，没有调用模型；录音已保留。');
     const bytes = new Uint8Array(await response.arrayBuffer());
-    if (!bytes.length || bytes.length > 1500000) throw new Error('本题图片是空的或超过 1.5 MB，请先处理图片。');
+    if (!bytes.length || bytes.length > 1500000) throw new HttpError(502, '本题图片是空的或超过 1.5 MB，请先处理图片。');
     const image = { type, data: base64(bytes) };
     await env.DB.prepare('INSERT OR IGNORE INTO speaking_image_snapshots (job_id, mime, image_base64) VALUES (?, ?, ?)').bind(jobId, image.type, image.data).run();
     return image;
@@ -173,13 +186,15 @@ export function createScoringApi({ getAccount, findTask, loadImage, fetchImpl = 
     if (!id || id.length > 100) throw new HttpError(400, '缺少有效评测编号。');
     const job = await env.DB.prepare('SELECT * FROM speaking_jobs WHERE id = ? AND user_id = ?').bind(id, account.id).first();
     if (!job) throw new HttpError(404, '没有找到本轮评测。若提交前已断网，可重新评测原录音。');
-    const evidence = await getEvidence(env, id), done = job.status === 'complete', broken = ['failed', 'unstarted'].includes(job.status);
+    const saved = JSON.parse(job.result_json || '{}');
+    const stalled = job.status === 'content' && Date.now() - Date.parse(saved.startedAt || job.created_at) > CONTENT_STALLED_MS, jobStatus = stalled ? 'failed' : job.status;
+    const evidence = await getEvidence(env, id), done = jobStatus === 'complete', broken = ['failed', 'unstarted'].includes(jobStatus);
     const [taskType, questionId] = [job.question_key.slice(0, job.question_key.indexOf(':')), job.question_key.slice(job.question_key.indexOf(':') + 1)];
     return json({
-      scoringPolicy: RUBRIC_VERSION, taskType, questionId, jobId: id, jobStatus: job.status, audioHash: job.audio_hash, duration: job.duration,
+      scoringPolicy: RUBRIC_VERSION, taskType, questionId, jobId: id, jobStatus, audioHash: job.audio_hash, duration: job.duration,
       status: done ? 'complete' : evidence ? (evidence.status === 'scored' ? 'speech-only' : 'needs-evidence-review') : broken ? 'failed' : 'pending',
-      assessedAt: job.created_at, evidence: evidence ? publicEvidence(evidence) : null, content: done ? JSON.parse(job.result_json) : null,
-      error: broken ? JSON.parse(job.result_json || '{}').error || '此轮服务未完成；已有声音证据保留。' : null,
+      assessedAt: job.created_at, evidence: evidence ? publicEvidence(evidence) : null, content: done ? saved : null,
+      error: stalled ? '上次评内容时连接断开了，没有存下结果；声音证据已保留。' : broken ? saved.error || '此轮服务未完成；已有声音证据保留。' : null,
     });
   }
 

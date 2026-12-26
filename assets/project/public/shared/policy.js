@@ -2,11 +2,11 @@
 // 这是练习参考分，不是 Pearson 官方分数。每条规则的来历见 skill 的 references/scoring-rules.md。
 
 // 评分规则版本。改了计分方式或说明就换版本号：旧页面会被要求刷新，旧成绩也看得出是哪一版评的。
-export const RUBRIC_VERSION = 'oral-rubric-v3';
+export const RUBRIC_VERSION = 'oral-rubric-v4';
 // 声音证据版本（speech-evidence.js）。
 export const EVIDENCE_VERSION = 'v320-integrity-1';
-// 发音、流利度档位的两种来源：听写模型听整段录音给的，或由 Azure 逐音素证据算出来的。
-export const SOUND_BAND_VERSIONS = ['azure-bands-v1', 'astra-bands-v1'];
+// 发音、流利度档位的两种来源：听写模型听整段录音给的，或由 Azure 逐音素证据算出来的。旧版本也要留着，不然以前的成绩会变成“没有分”。
+export const SOUND_BAND_VERSIONS = ['azure-bands-v2', 'azure-bands-v1', 'astra-bands-v1'];
 
 // maxContent 没写的，满分由题目决定：RA 是原文词数，数字专项是数字个数。
 // contentOnly：只看答得对不对，声音只供回听，不计分。
@@ -52,7 +52,8 @@ export function soundPoints(bands) {
   };
 }
 
-const ZERO_METHODS = ['two-model-zero', 'confirmed-alignment-zero'];
+// 最后一种只在“只用 Astra”时出现：没有第二家，由同一个模型只看文字再判一次。
+const ZERO_METHODS = ['two-model-zero', 'confirmed-alignment-zero', 'same-model-zero'];
 const EMPTY = { content: null, pronunciation: null, fluency: null };
 
 function baseTotal(result) {
@@ -77,7 +78,7 @@ function baseTotal(result) {
     return none('内容或输入待核对');
   }
 
-  // 内容 0 分会让整题归零，所以门槛最高：用户确认过识别文字，且有第二份独立判断。
+  // 内容 0 分会让整题归零，所以门槛最高：用户确认过识别文字，且有第二次独立判断。
   if (band === 0) {
     if (!content.transcriptConfirmed || !ZERO_METHODS.includes(decision.method)) return none('内容零分待回听确认');
     return { ...none('内容确认零分，声音不参与本题计分', { content: 0, pronunciation: null, fluency: null }), score: 0 };

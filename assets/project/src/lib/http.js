@@ -41,3 +41,11 @@ export function base64(bytes) {
   for (let i = 0; i < bytes.length; i += 8192) out += String.fromCharCode(...bytes.subarray(i, i + 8192));
   return btoa(out);
 }
+
+// base64 转回二进制。别写成 Uint8Array.from(atob(text), c => c.charCodeAt(0))：那样会逐个字符走迭代器，
+// 一段 40 秒的录音要 100 毫秒左右，这样写只要 3 毫秒上下；Workers 是按 CPU 时间算配额的。
+export function fromBase64(text) {
+  const binary = atob(text), bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}

@@ -2,6 +2,7 @@
 //
 // 官方的 RA、RS 内容分本来就是数错词。难点是听写会把同样的读音写成别的样子（1990 / nineteen ninety、colour / color、their / there），
 // 直接数会冤枉人。所以每处差异交给 Claude 下结论（真读错 / 写法不同 / 同音 / 听不清），再由这里重新数一遍。
+// 只用 gpt-6.3-astra 时由它来下结论，规则、说明、重数的办法完全一样；只是没有 Azure 可以核定“听不清”，要用户自己回听确认。
 //   一个差异都没有 → 不调用模型
 //   Claude 没开、失败、答得不合格、差异超过 80 处 → 按原始对齐直接数，并写明原因
 //   Claude 说“听不清”而且会差一档 → 拿本轮 Azure 的独立识别对一下：Azure 也没听到原文词才扣分
@@ -9,8 +10,8 @@ import { align, tokenize } from '../../public/shared/text-alignment.js';
 import { checkNumbers } from '../../public/shared/number-reading.js';
 import { READING_RULES } from './prompts.js';
 import { READING_SCHEMA, READING_VERDICTS } from './schemas.js';
-import { askClaude } from './providers.js';
-import { POLICY, claudeReady, modelSettings } from './versions.js';
+import { askClaude, askOpenAI } from './providers.js';
+import { POLICY, astraOnly, claudeReady, modelSettings } from './versions.js';
 
 const MAX_DIFFERENCES = 80;
 const alignFor = (task, transcript) => align(task.source, transcript, { ignoreBoundary: task.type === 'rs', ignoreFillers: true });
@@ -56,7 +57,7 @@ export function askForTranscript(task) {
   };
 }
 
-// ---------- Claude 逐处判定 + 本地重数 ----------
+// ---------- 模型逐处判定 + 本地重数 ----------
 
 export function recount(task, alignment, differences, verdicts) {
   const verdictOf = new Map(verdicts.map(v => [v.op, v.verdict]));
@@ -110,17 +111,18 @@ function settleWithAzure(task, alignment, differences, verdicts, azureTranscript
 }
 
 const WHY = {
-  off: 'Claude 内容评分未开启', connection: 'Claude 连接中断', quota: 'Claude 账户余额、付款或花费上限受限', refusal: 'Claude 拒绝作答',
-  incomplete: 'Claude 结果不完整', invalid: 'Claude 结果没有通过核对', 'too-many': `差异超过 ${MAX_DIFFERENCES} 处，未送 Claude`,
+  off: '内容评分未开启', connection: '连接中断', quota: '账户余额、付款或花费上限受限', 'credits-exhausted': '账户余额、付款或花费上限受限', 'rate-limit': '请求太频繁', refusal: '拒绝作答',
+  incomplete: '结果不完整', invalid: '结果没有通过核对',
 };
 
 export async function scoreReading(ctx, { task, transcript, jobId, confirmed, transcriptEvidence, azureTranscript = null }) {
+  const solo = astraOnly(ctx.env), judge = solo ? modelSettings(ctx.env).backup.model : 'Claude';
   const direct = reason => {
     const result = transcriptEvidence ? askForTranscript(task) : countDirectly(task, transcript, confirmed);
-    const why = WHY[reason] || `Claude 内容服务暂不可用（${String(reason).replace('http-', '')}）`;
+    const why = reason === 'too-many' ? `差异超过 ${MAX_DIFFERENCES} 处，未送 ${judge}` : `${judge} ` + (WHY[reason] || `内容服务暂不可用（${String(reason).replace('http-', '')}）`);
     return { ...result, readingFallback: reason, rationale: why + (transcriptEvidence ? '；识别有待确认片段，请回听核对后重评内容。' : '；本次按逐词对齐出分，未改用其他付费来源。') };
   };
-  if (!claudeReady(ctx.env) || modelSettings(ctx.env).openaiFirst) return direct('off');
+  if (!solo && (!claudeReady(ctx.env) || modelSettings(ctx.env).openaiFirst)) return direct('off');
 
   const alignment = alignFor(task, transcript), words = alignment.referenceTokens.length;
   const differences = alignment.operations.filter(o => o.type !== 'match');
@@ -141,7 +143,8 @@ export async function scoreReading(ctx, { task, transcript, jobId, confirmed, tr
   };
   let answer;
   try {
-    answer = await askClaude(ctx, { jobId, purpose: 'reading-content', instructions: READING_RULES, content: JSON.stringify(question), schema: READING_SCHEMA });
+    const request = { jobId, purpose: 'reading-content', instructions: READING_RULES, schema: READING_SCHEMA }, content = JSON.stringify(question);
+    answer = solo ? await askOpenAI(ctx, { ...request, ...modelSettings(ctx.env).backup, schemaName: 'reading_verdicts_v1', input: content }) : await askClaude(ctx, { ...request, content });
   } catch (error) {
     if (!error.reason) console.error('reading check failed', error); // 服务方的失败已经记过了，这里只记代码自己的错
     return direct(error.reason || 'invalid');
@@ -168,7 +171,7 @@ export async function scoreReading(ctx, { task, transcript, jobId, confirmed, tr
       policy: POLICY.reading, verdicts, counted: final.counted, forgiven: final.forgiven, uncertain: final.uncertain, bandRange: [range.low, range.high], minimalResponse: minimal,
       ...(settled ? { secondOpinion: { source: 'azure', resolved: settled.resolved, counted: settled.counted, forgiven: settled.forgiven } } : {}),
     },
-    rationale: `Claude 逐处核对：扣分 ${final.counted} 处`
+    rationale: `${judge} 逐处核对：扣分 ${final.counted} 处`
       + (forgivenByForm > 0 ? `，识别写法不同、不扣分 ${forgivenByForm} 处` : '') + (final.uncertain ? `，识别不清 ${final.uncertain} 处` : '')
       + (settled ? `；其中 ${settled.resolved} 处识别不清，按 Azure 的独立识别核定：扣分 ${settled.counted} 处、不扣分 ${settled.forgiven} 处` : '')
       + (minimal && zero ? '；几乎没有按顺序复述出原句内容' : '') + '。',
@@ -179,7 +182,7 @@ export async function scoreReading(ctx, { task, transcript, jobId, confirmed, tr
       : { scope: 'none', bandStable: true, reason: '' },
     decision: {
       state: pending ? 'needs-review' : 'finalized',
-      method: band === null ? 'transcript-review' : zero ? 'confirmed-alignment-zero' : 'claude-reading',
+      method: band === null ? 'transcript-review' : zero ? 'confirmed-alignment-zero' : solo ? 'astra-reading' : 'claude-reading',
       reasons: band === null ? [`识别不清的 ${final.uncertain} 处可能改变内容分（${final.low}–${final.high}），请回听后核对识别文字再重评内容。`]
         : pending ? ['内容判为零分，请先回听确认识别文字，不能自动认定你没有有效作答。'] : [],
     },

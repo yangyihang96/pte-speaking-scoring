@@ -1,7 +1,10 @@
 // 声音证据 → 发音、流利度两项 0–5 档（一位小数）。纯计算，不调用任何模型：同一份证据永远得到同一档位。
 // 每项都先算出一个“负担”数，再按下面的锚点表插值成档位。锚点参照 PTE 官方 0–5 档的文字描述设定，
 // 再用 29 段真实练习录音核对过中位水平；没有和人工评分或官方成绩对过，只能当练习参考。
-export const AZURE_BANDS_VERSION='azure-bands-v1',version=AZURE_BANDS_VERSION;
+import { NUMBER_WORDS } from './number-reading.js';
+
+// v2：数字词连着重复（twenty twenty）不再算卡顿。改了规则就加一，旧成绩的版本仍然认（policy.js）。
+export const AZURE_BANDS_VERSION='azure-bands-v2',version=AZURE_BANDS_VERSION;
 const valid=n=>Number.isFinite(n)&&n>=0&&n<=100;
 const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
 const round1=n=>Math.round(n*10)/10, round2=n=>Math.round(n*100)/100;
@@ -15,6 +18,8 @@ export function interpolate(x,anchors){
 const FILLERS=/^(um|uh|erm|er|hmm|ah|eh)$/;
 const ORDINARY_REPEATS=new Set(['had','that','very','so','really']);
 const clean=w=>String(w?.word||'').toLowerCase().replace(/[^a-z']/g,'');
+// 相邻两个词相同、又不是强调（very very）或数字（twenty twenty），才当成重复。
+const repeated=(tokens,i)=>i>0&&!!tokens[i]&&tokens[i]===tokens[i-1]&&!ORDINARY_REPEATS.has(tokens[i])&&!NUMBER_WORDS.has(tokens[i]);
 
 // 发音：看“说偏的音素”占比。PTE 描述：5 几乎无误；4 少量轻微偏差；3 多数正确、个别词不清；2 部分音持续读错；1 大量读错、约三分之一难懂。
 // Azure 音素分 <80 记为“有偏差”，<60 记为“明显读错”；再加上整词 <60（听者可能听不清）的占比。
@@ -49,9 +54,9 @@ export function continuity(words,segments){
   for(let i=0;i<n;i++){
     const t=tokens[i];
     if(FILLERS.test(t))fillers++;
-    if(i&&t&&t===tokens[i-1]&&!ORDINARY_REPEATS.has(t))repeats++;
+    if(repeated(tokens,i))repeats++;
     if(t==='sorry'||(t==='mean'&&tokens[i-1]==='i'))corrections++;
-    for(let k=2;k<=4&&i+2*k<=n;k++){if(tokens.slice(i,i+k).every((x,j)=>x&&x===tokens[i+k+j])){restarts++;break;}}
+    for(let k=2;k<=4&&i+2*k<=n;k++){const part=tokens.slice(i,i+k);if(part.every((x,j)=>x&&x===tokens[i+k+j])&&!part.every(x=>NUMBER_WORDS.has(x))){restarts++;break;}}
   }
   const allowance=span/15,load=Math.max(0,short-allowance)*.5+long+2*veryLong+fillers+repeats+restarts+corrections;
   const perForty=load*40/Math.max(span,10);
@@ -91,7 +96,7 @@ export function replay(words,limit=8){
   const tokens=words.map(clean);
   for(let i=1;i<words.length;i++){
     if(FILLERS.test(tokens[i]))items.push({kind:'fluency',start:round2(words[i].offset),end:round2(words[i].offset+words[i].duration),summary:'填充音',weight:1.2});
-    else if(tokens[i]&&tokens[i]===tokens[i-1]&&!ORDINARY_REPEATS.has(tokens[i]))items.push({kind:'fluency',start:round2(words[i-1].offset),end:round2(words[i].offset+words[i].duration),summary:`重复“${words[i].word}”`,weight:1.1});
+    else if(repeated(tokens,i))items.push({kind:'fluency',start:round2(words[i-1].offset),end:round2(words[i].offset+words[i].duration),summary:`重复“${words[i].word}”`,weight:1.1});
   }
   for(const w of words.filter(w=>valid(w.accuracy)&&w.accuracy<60).sort((a,b)=>a.accuracy-b.accuracy).slice(0,6))
     items.push({kind:'pronunciation',start:round2(w.offset),end:round2(w.offset+w.duration),summary:`“${w.word}”发音`,weight:(60-w.accuracy)/20+.5});

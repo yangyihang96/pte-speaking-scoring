@@ -82,6 +82,10 @@ export function rubricIssues(value) {
 
 // ---------- 看图题 ----------
 
+// 模型把听得清、只是说得笼统的一句标成“不确定”，没列任何识别疑点、影响范围写“无”、档位稳定：
+// 等于它自己说这条不影响档位。别只因为措辞不一致就整次不出分。看图题和口语题都按这条放宽。
+const onlyVague = ({ uncertaintyAssessment: u, uncertainties, contentBand }, transcriptEvidence) => u.scope === 'none' && u.bandStable && !uncertainties.length && !transcriptEvidence && contentBand > 0;
+
 export function describeImageIssues(value, transcript, transcriptEvidence = null) {
   const issues = [], u = value.uncertaintyAssessment, band = value.contentBand;
   const uncertain = value.uncertainties.length > 0 || value.claims.some(c => c.status === 'uncertain');
@@ -89,10 +93,7 @@ export function describeImageIssues(value, transcript, transcriptEvidence = null
   if (transcriptEvidence?.segments?.length && (!uncertain || u.scope === 'none')) issues.push('低可信度识别位置尚未纳入内容核对，请回听确认该段文字。');
   if (u.scope === 'material' || !u.bandStable) issues.push('不确定信息可能改变内容档位，需要核对后再给总分。');
   if (u.scope === 'localized' && (!uncertain || !u.reason.trim())) issues.push('局部不确定信息缺少可核对的档位依据。');
-  // 模型把听得清、只是说得笼统的一句标成“不确定”，没列任何识别疑点、影响范围写“无”、档位稳定：
-  // 等于它自己说这条不影响档位。别只因为措辞不一致就整次不出分。
-  const judgedOnly = u.scope === 'none' && u.bandStable && !value.uncertainties.length && !transcriptEvidence && band > 0;
-  if (u.scope === 'none' && uncertain && !judgedOnly) issues.push('不确定信息的影响范围尚未说明。');
+  if (u.scope === 'none' && uncertain && !onlyVague(value, transcriptEvidence)) issues.push('不确定信息的影响范围尚未说明。');
   if (band === 0 && (uncertain || u.scope !== 'none')) issues.push('内容零分仍有不确定信息，不能定分。');
   if (band > 0 && ['empty', 'off-topic'].includes(value.answerStatus)) issues.push('内容档位与回答状态矛盾。');
   if (band > 0 && !value.claims.length) issues.push('缺少可核对的回答证据。');
@@ -109,7 +110,7 @@ export function oralIssues(value, task, transcript, transcriptEvidence = null) {
   const uncertain = value.uncertainties.length > 0 || value.claims.some(c => c.status === 'uncertain');
   const source = task.source + '\n' + (task.answer || '');
   if (value.answerStatus === 'uncertain' || u.scope === 'material' || !u.bandStable) issues.push('内容依据或转写存在可能改变档位的疑点。');
-  if (uncertain && !(u.scope === 'localized' && u.bandStable && u.reason.trim())) issues.push('内容依据或转写疑点尚未完成影响范围核对。');
+  if (uncertain && !onlyVague(value, transcriptEvidence) && !(u.scope === 'localized' && u.bandStable && u.reason.trim())) issues.push('内容依据或转写疑点尚未完成影响范围核对。');
   if (u.scope === 'localized' && !uncertain) issues.push('局部疑点缺少对应的核对内容。');
   if (transcriptEvidence?.segments?.length && (!uncertain || u.scope === 'none')) issues.push('低可信度识别位置尚未纳入内容核对。');
   if (band === 0 && (uncertain || u.scope !== 'none')) issues.push('内容零分仍有未解决疑点，不能定分。');

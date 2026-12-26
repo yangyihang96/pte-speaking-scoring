@@ -37,9 +37,9 @@ export function mockJudgement({ transcript, source = null, band = 4 }) {
   };
 }
 
-// 演示用的听写：假模型听不见声音，靠题型和时长认出是哪道样题的示例录音。
+// 演示用的听写：假模型听不见声音，靠题型和时长认出是哪道题的示例录音。没写 sampleAnswer 的题（你自己加的）跳过。
 function mockListen({ task, seconds }) {
-  const sample = publicTasks({ samples: true }).find(t => TASK_TYPES[t.type].label === task || (t.type === 'numbers' && task === 'Number reading drill')
+  const sample = publicTasks({ samples: true }).filter(t => t.sampleAnswer).find(t => TASK_TYPES[t.type].label === task || (t.type === 'numbers' && task === 'Number reading drill')
     ? sampleTake(t.sampleAnswer).seconds === seconds : false);
   return { speech: sample ? 'english' : 'unintelligible', transcript: sample?.sampleAnswer || '', unclear: [], pronunciationBand: 3.6, fluencyBand: 3.4, pronunciationReason: '个别元音偏短', fluencyReason: '整体连贯，有几处小停顿' };
 }
@@ -51,19 +51,24 @@ export async function mockFetch(url, init = {}) {
   if (address.includes('count_tokens')) return Response.json({ input_tokens: 5000 });
   const body = JSON.parse(init.body);
   if (address.includes('api.openai.com')) {
-    const parts = Array.isArray(body.input) ? body.input[0].content : [];
-    if (parts.some(p => p.type === 'input_audio')) return openaiReply(mockListen(JSON.parse(parts[0].text)));
-    return openaiReply(judge(parts.length ? JSON.parse(parts.at(-1).text) : JSON.parse(body.input)));
+    // 说明放在顶层 instructions 或 developer 消息里都有可能，题目和录音总在 user 消息里。
+    const asked = Array.isArray(body.input) ? body.input.find(m => m.role === 'user').content : body.input, parts = Array.isArray(asked) ? asked : [];
+    const recording = parts.findIndex(p => p.type === 'input_audio');
+    if (recording < 0) return openaiReply(judge(JSON.parse(parts.length ? parts.at(-1).text : asked)));
+    const heard = mockListen(JSON.parse(parts[recording - 1].text)); // 录音前面那段写着题型和时长
+    if (body.text.format.name !== 'astra_direct_v1') return openaiReply(heard);
+    const material = JSON.parse(parts[0].text);
+    return openaiReply({ ...heard, content: judge({ ...material, [material.task === 'di' ? 'candidateTranscript' : 'actualTranscript']: heard.transcript }) });
   }
   if (address.includes('api.anthropic.com')) {
-    const { content } = body.messages[0], question = JSON.parse(typeof content === 'string' ? content : content.at(-1).text);
-    if (question.differences) return claudeReply({ verdicts: question.differences.map(d => ({ op: d.op, verdict: 'counted', note: '读得不一样' })), minimalResponse: false });
-    return claudeReply(judge(question));
+    const { content } = body.messages[0];
+    return claudeReply(judge(JSON.parse(typeof content === 'string' ? content : content.at(-1).text)));
   }
   throw new Error('mockFetch 不认识这个地址：' + address);
 }
 
 function judge(question) {
+  if (question.differences) return { verdicts: question.differences.map(d => ({ op: d.op, verdict: 'counted', note: '读得不一样' })), minimalResponse: false };
   if (question.candidateTranscript) return mockJudgement({ transcript: question.candidateTranscript });
   return mockJudgement({ transcript: question.actualTranscript, source: question.originalSource || question.predictedNotes, band: Math.min(4, question.maximumContent) });
 }

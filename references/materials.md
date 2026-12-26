@@ -11,8 +11,9 @@
 | `sentence` | RA | 第一句，必须和 `source` 开头一字不差；有它才能“读到哪评到哪” |
 | `answer` | ASQ | 标准答案 |
 | `entries` | 数字专项 | `{ id, display, reading, category }`，如 `40%` / `forty percent` |
-| `image`、`facts` | DI | 图片路径（png / jpeg / webp，不超过 1.5 MB）和图片要点 |
+| `image`、`facts` | DI | 图片路径（png / jpeg / webp）和图片要点。图控制在 1 MB 以内：接口最多收 1.5 MB，但转成 base64 会涨三分之一，接近上限时可能存不进 D1 |
 | `notes` | 没有原文的 SGD | 预测的发言笔记，评出来的是估分 |
+| `sampleAnswer` | 可选 | 只给演示模式用，不送给评分模型。不写就没有“用示例录音试流程”这个按钮，别的功能不受影响 |
 
 只有 `publicTasks()` 返回的字段会发到浏览器。答案、图片要点、预测笔记必须留在服务端。
 

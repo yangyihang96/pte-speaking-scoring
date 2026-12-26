@@ -4,6 +4,8 @@ const SMALL = 'zero one two three four five six seven eight nine ten eleven twel
 const TENS = ['', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
 const values = new Map([...SMALL.map((w, i) => [w, i]), ...TENS.map((w, i) => [w, i * 10]).filter(([w]) => w), ['oh', 0], ['o', 0], ['nought', 0]]);
 const scales = { thousand: 1000, million: 1000000, billion: 1000000000, trillion: 1000000000000 };
+// 数字会合法地连着重复（twenty twenty、two two five），流利度规则靠这份词表不把它们当成卡顿。
+export const NUMBER_WORDS = new Set([...values.keys(), 'hundred', ...Object.keys(scales)]);
 let cachedVocabulary, cachedTrie;
 function tokenize(text) {
   return (String(text || '').normalize('NFKC').toLowerCase()

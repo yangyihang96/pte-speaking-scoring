@@ -12,18 +12,18 @@ import { ProviderError, askClaude, askOpenAI } from './providers.js';
 import { describeImageInstructions, oralInstructions } from './prompts.js';
 import { askForTranscript, countDirectly, scoreReading } from './reading.js';
 import { DESCRIBE_IMAGE_SCHEMA, ORAL_SCHEMA } from './schemas.js';
-import { POLICY, modelSettings } from './versions.js';
+import { POLICY, astraOnly, modelSettings } from './versions.js';
 
 // 谁来评 → 用哪个型号、多深的推理、哪个处理档。
 function openaiProfile(env, who, purpose, taskType) {
   const { backup, review } = modelSettings(env);
-  if (who === 'openai') return backup;
+  if (who === 'openai' || astraOnly(env)) return backup;
   return { ...review, effort: purpose === 'band-adjudication' && taskType === 'di' ? 'medium' : 'low' };
 }
 
 const INVALID = () => new ProviderError('内容结果格式不完整，未生成猜测分数，也没有自动重试。', { reason: 'invalid' });
 
-async function scoreDescribeImage(ctx, { task, image, transcript, transcriptEvidence, confirmed, jobId }) {
+async function scoreDescribeImage(ctx, { task, image, transcript, transcriptEvidence, confirmed, jobId, draft }) {
   const facts = task.facts || null, instructions = describeImageInstructions({ facts: !!facts });
   const answer = adjudication => JSON.stringify({ candidateTranscript: transcript, ...(adjudication ? { adjudication } : {}), ...(transcriptEvidence ? { transcriptEvidence } : {}) });
   // 顺序：不变的说明 → 本题图片要点 → 图 → 本轮回答。前面相同的部分能吃缓存。
@@ -42,12 +42,12 @@ async function scoreDescribeImage(ctx, { task, image, transcript, transcriptEvid
     if (!validDescribeImage(out.value)) throw INVALID();
     return out;
   };
-  const result = await decideContent({ env: ctx.env, ask, confirmed, check: value => describeImageIssues(value, transcript, transcriptEvidence) });
+  const result = await decideContent({ env: ctx.env, ask, confirmed, draft, check: value => describeImageIssues(value, transcript, transcriptEvidence) });
   delete result.pteOverall;
   return { ...result, contentMax: 6, policyVersion: POLICY.describeImage, imageFacts: facts ? { revision: facts.revision || null, reviewedBy: facts.reviewedBy || null } : null };
 }
 
-async function scoreOpenAnswer(ctx, { task, transcript, transcriptEvidence, confirmed, jobId, notes = false }) {
+async function scoreOpenAnswer(ctx, { task, transcript, transcriptEvidence, confirmed, jobId, draft, notes = false }) {
   const instructions = oralInstructions({ notes });
   const question = adjudication => JSON.stringify({
     task: task.type, maximumContent: TASK_TYPES[task.type].maxContent, ...(notes ? { predictedNotes: task.source } : { originalSource: task.source }),
@@ -60,7 +60,7 @@ async function scoreOpenAnswer(ctx, { task, transcript, transcriptEvidence, conf
     if (!validOral(out.value, task.type)) throw INVALID();
     return out;
   };
-  const result = await decideContent({ env: ctx.env, ask, confirmed, check: value => oralIssues(value, task, transcript, transcriptEvidence) });
+  const result = await decideContent({ env: ctx.env, ask, confirmed, draft, check: value => oralIssues(value, task, transcript, transcriptEvidence) });
   return { ...result, contentMax: TASK_TYPES[task.type].maxContent, policyVersion: POLICY.oral };
 }
 
@@ -82,7 +82,9 @@ async function scoreReadAloud(ctx, input) {
 export async function scoreContent(ctx, { job, task, evidence, image, transcript, confirmed }) {
   const { type } = task, listened = evidence.listen?.status === 'ok';
   const transcriptEvidence = !confirmed && evidence.transcription?.status === 'needs-review' ? evidence.transcription : null;
-  const input = { task, transcript, transcriptEvidence, confirmed, jobId: job.id };
+  // 只用 Astra 时，听录音那次已经顺带判了内容。文字没改过、也没有“听不清”后来被用户确认掉，那份就还算数；否则按现在的文字重判。
+  const draft = evidence.draft && transcript === evidence.transcript && (!confirmed || evidence.transcription?.status !== 'needs-review') ? evidence.draft : null;
+  const input = { task, transcript, transcriptEvidence, confirmed, jobId: job.id, draft };
   const notes = type === 'sgd' && !task.source && !!task.notes;
   let result;
   if (type === 'di') result = await scoreDescribeImage(ctx, { ...input, image });
@@ -91,8 +93,8 @@ export async function scoreContent(ctx, { job, task, evidence, image, transcript
       contentBand: null, contentMax: TASK_TYPES[type].maxContent || 1, provider: 'none', model: null, claims: [], uncertainties: [], answerStatus: 'uncertain',
       decision: { state: 'source-unavailable', method: 'source-gate', reasons: ['本题还没有可靠的完整原文；参考笔记或范文不能替代原文。'] },
     };
-  } else if (type === 'ra') result = await scoreReadAloud(ctx, { ...input, azureTranscript: listened ? evidence.azure.transcript : null });
-  else if (type === 'rs') result = await scoreReading(ctx, { ...input, azureTranscript: listened ? evidence.azure.transcript : null });
+  } else if (type === 'ra') result = await scoreReadAloud(ctx, { ...input, azureTranscript: listened ? evidence.azure?.transcript ?? null : null });
+  else if (type === 'rs') result = await scoreReading(ctx, { ...input, azureTranscript: listened ? evidence.azure?.transcript ?? null : null });
   else if (transcriptEvidence && ['numbers', 'asq'].includes(type)) result = askForTranscript(task);
   else if (type === 'numbers') {
     const text = confirmed || listened ? transcript : splitByPauses(evidence.words);
@@ -102,7 +104,7 @@ export async function scoreContent(ctx, { job, task, evidence, image, transcript
 
   const { facts, ...material } = task;
   return {
-    policyVersion: ['ra', 'rs'].includes(type) ? POLICY.reading : POLICY.oral, ...result,
+    policyVersion: ['ra', 'rs'].includes(type) ? POLICY.reading : POLICY.oral, ...result, ...(draft ? { policyVersion: POLICY.direct } : {}),
     scoringPolicy: RUBRIC_VERSION, taskType: type, jobId: job.id, assessedAt: new Date().toISOString(),
     transcript, transcriptSource: confirmed ? 'manual' : listened ? 'listen' : 'azure', transcriptConfirmed: confirmed, evidenceVersion: evidence.version,
     transcriptionReview: { status: confirmed ? 'user-confirmed' : !transcriptEvidence ? 'not-required' : result.decision.method === 'transcript-review' ? 'required' : 'model-reviewed', intervals: transcriptEvidence?.segments || [] },
