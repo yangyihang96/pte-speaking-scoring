@@ -1,0 +1,13 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "speaking-scoring",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-10-26",
+  "workers_dev": true,
+  "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
+  // 上线前：wrangler d1 create speaking-scoring，把返回的编号填到 database_id。本机试流程不用改。
+  "d1_databases": [{ "binding": "DB", "database_name": "speaking-scoring", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }],
+  // 密钥不写在这里，用 wrangler secret put 一个个存：APP_ACCESS_KEY、SESSION_SECRET、AZURE_SPEECH_KEY、OPENAI_API_KEY、ANTHROPIC_API_KEY。
+  "vars": { "SCORING_ENABLED": "true", "AZURE_SPEECH_REGION": "australiaeast" },
+  "observability": { "enabled": true }
+}

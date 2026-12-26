@@ -1,0 +1,69 @@
+// 假的 Azure、OpenAI、Claude：格式和真的一样，内容是编的。离线测试和 npm run demo 用它，一分钱不花。
+// 用假服务只能证明“流程通了、出错时处理得对”，证明不了评分准不准，也证明不了密钥和型号还有效。
+import { publicTasks } from '../materials.js';
+import { sampleTake } from '../../public/dev/sample-take.js';
+import { TASK_TYPES } from '../../public/shared/policy.js';
+
+const LOCAL = ['localhost', '127.0.0.1', '[::1]'];
+export const isLocalMock = (request, env) => env.MOCK_PROVIDERS === 'true' && LOCAL.includes(new URL(request.url).hostname);
+export const mockEnv = env => ({ ...env, SCORING_ENABLED: 'true', AZURE_SPEECH_KEY: 'mock', OPENAI_API_KEY: 'mock', ANTHROPIC_API_KEY: 'mock' });
+export const mockAccount = async () => ({ id: 'owner', isOwner: true });
+
+// ---------- 按真实格式包装回复 ----------
+
+export const openaiReply = (value, extra = {}) => Response.json({
+  status: 'completed', model: 'mock-openai', service_tier: 'fast', usage: { input_tokens: 1200, output_tokens: 240 },
+  output: [{ type: 'message', content: [{ type: 'output_text', text: typeof value === 'string' ? value : JSON.stringify(value) }] }], ...extra,
+}, { headers: { 'x-request-id': 'req_mock' } });
+
+export const claudeReply = (value, extra = {}) => Response.json({
+  id: 'msg_mock', type: 'message', role: 'assistant', model: 'mock-claude', stop_reason: 'end_turn', usage: { input_tokens: 300, output_tokens: 180, service_tier: 'standard' },
+  content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }], ...extra,
+}, { headers: { 'request-id': 'req_mock' } });
+
+// ---------- 编一份能通过全部核对的判档结果 ----------
+
+export const mockRubric = band => ({
+  coverage: '覆盖主要信息', relationships: '有比较', expression: '表达清楚', organization: '顺序清楚', taskFulfilment: '完成要求', limitingFactors: '细节不多', bandJustification: '按档位描述逐条核对',
+  highBandSupported: band >= 5, zeroBasis: band === 0 ? 'relevant-but-too-limited' : 'none',
+});
+const firstWords = (text, n = 5) => (String(text).match(/[A-Za-z0-9'%.,]+/g) || []).slice(0, n).join(' ').replace(/[.,]+$/, '');
+
+export function mockJudgement({ transcript, source = null, band = 4 }) {
+  const claim = { quote: firstWords(transcript), ...(source === null ? {} : { sourceQuote: firstWords(source) }), status: 'supported', evidence: '与原题一致' };
+  return {
+    rubricEvidence: mockRubric(band), contentBand: band, answerStatus: source === null ? 'relevant' : 'on-topic', claims: [claim], uncertainties: [],
+    uncertaintyAssessment: { scope: 'none', bandStable: true, reason: '' }, ...(source === null ? { pteOverall: null } : {}),
+  };
+}
+
+// 演示用的听写：假模型听不见声音，靠题型和时长认出是哪道样题的示例录音。
+function mockListen({ task, seconds }) {
+  const sample = publicTasks({ samples: true }).find(t => TASK_TYPES[t.type].label === task || (t.type === 'numbers' && task === 'Number reading drill')
+    ? sampleTake(t.sampleAnswer).seconds === seconds : false);
+  return { speech: sample ? 'english' : 'unintelligible', transcript: sample?.sampleAnswer || '', unclear: [], pronunciationBand: 3.6, fluencyBand: 3.4, pronunciationReason: '个别元音偏短', fluencyReason: '整体连贯，有几处小停顿' };
+}
+
+export async function mockFetch(url, init = {}) {
+  const address = String(url);
+  if (address.includes('issueToken')) return new Response('mock-token');
+  if (address.includes('/v1/models/')) return Response.json({ id: 'mock' });
+  if (address.includes('count_tokens')) return Response.json({ input_tokens: 5000 });
+  const body = JSON.parse(init.body);
+  if (address.includes('api.openai.com')) {
+    const parts = Array.isArray(body.input) ? body.input[0].content : [];
+    if (parts.some(p => p.type === 'input_audio')) return openaiReply(mockListen(JSON.parse(parts[0].text)));
+    return openaiReply(judge(parts.length ? JSON.parse(parts.at(-1).text) : JSON.parse(body.input)));
+  }
+  if (address.includes('api.anthropic.com')) {
+    const { content } = body.messages[0], question = JSON.parse(typeof content === 'string' ? content : content.at(-1).text);
+    if (question.differences) return claudeReply({ verdicts: question.differences.map(d => ({ op: d.op, verdict: 'counted', note: '读得不一样' })), minimalResponse: false });
+    return claudeReply(judge(question));
+  }
+  throw new Error('mockFetch 不认识这个地址：' + address);
+}
+
+function judge(question) {
+  if (question.candidateTranscript) return mockJudgement({ transcript: question.candidateTranscript });
+  return mockJudgement({ transcript: question.actualTranscript, source: question.originalSource || question.predictedNotes, band: Math.min(4, question.maximumContent) });
+}

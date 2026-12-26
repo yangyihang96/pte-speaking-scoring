@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PTE 口语评分</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <h1>PTE 口语评分</h1>
+    <span id="mock-note" class="tag" hidden>演示模式：评分是假的，不花钱</span>
+    <button type="button" id="logout" class="quiet" hidden>退出</button>
+  </header>
+
+  <form id="login" class="login" hidden>
+    <label for="access-key">访问密码</label>
+    <input id="access-key" type="password" autocomplete="current-password" required>
+    <button type="submit" class="primary">进入</button>
+    <p id="login-problem" class="problem" role="alert" hidden></p>
+  </form>
+
+  <main id="app" hidden>
+    <nav aria-label="题目"><ul id="tasks" class="tasks"></ul></nav>
+    <div id="practice" class="practice"></div>
+  </main>
+  <audio id="player" preload="auto"></audio>
+</body>
+</html>
