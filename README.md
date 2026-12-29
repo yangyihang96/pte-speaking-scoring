@@ -29,9 +29,11 @@
 
 ## 用哪个模型
 
-四十多个型号拿同一批 23 段回答比过，**贵的和便宜的，准不准差别很小**：最好的 Claude Opus 5.6 全对，价格只有它二十分之一的 Claude Haiku 5.5 平均错 1 段，而且只差一档。所以默认用便宜的。
+能用到的五十个型号都试过，评的是同一批回答。**贵的和便宜的，准不准差别很小**：最好的 Claude Opus 5.6 全对，花费只有它二十分之一的 Claude Haiku 5.5，平均 23 段错 1 段，而且只差一档。所以默认用便宜的。
 
-![同一批回答，十几个型号各自有多少落在应得范围、评 100 次多少美元](docs/img/models-price.png)
+![同一批回答，十六个常用型号各自有多少落在应得范围、多少次不出分、评 100 次多少美元](docs/img/models-price.png)
+
+图里是常用的十六行，全部型号的结果在[这张表](docs/models.md#评内容全部型号的结果)。
 
 | 你想要 | 怎么设 | 看图题一次 |
 |---|---|---|
@@ -39,7 +41,7 @@
 | 最稳 | `CLAUDE_MODEL=claude-opus-5-6` 和 `CLAUDE_EFFORT=low` | 0.07–0.10 美元 |
 | 只开一个账号 | `SCORING_MODE=astra`，全部交给 GPT-6.3 Astra | 0.04–0.09 美元 |
 
-怎么测的、每个型号的结果、不同调用方式的差别、怎么拿自己的题再比一遍，都在 [docs/models.md](docs/models.md)。
+怎么测的、只有某一家的密钥该选哪个、不同调用方式的差别、怎么拿自己的题再比一遍，都在 [docs/models.md](docs/models.md)。
 
 ## 三分钟试一遍
 
@@ -68,7 +70,7 @@ cd my-speaking-app && npm install && npm test && npm run demo
 | **怎么用**：试流程、录音、看懂成绩单、没出分怎么办、花多少钱 | [docs/usage.md](docs/usage.md) |
 | **怎么搭**：里面怎么工作、从零怎么写、怎么一步步部署 | [docs/build.md](docs/build.md) |
 | **怎么打分**：每一档的标准和例子、什么扣分、换算表、自己动手打一次 | [docs/scoring.md](docs/scoring.md) |
-| **用哪个模型**：四十多个型号的对比、推荐、每次花多少、怎么自己比 | [docs/models.md](docs/models.md) |
+| **用哪个模型**：五十个型号的对比、推荐、每次花多少、怎么自己比 | [docs/models.md](docs/models.md) |
 | **只用 GPT-6.3 Astra**：省掉什么、代价是什么、怎么开、最短代码 | [docs/astra.md](docs/astra.md) |
 | **为什么这样设计**，和它怎么一步步改到现在 | [docs/guide.md](docs/guide.md) |
 

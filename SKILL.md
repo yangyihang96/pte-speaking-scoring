@@ -38,7 +38,7 @@ description: 搭建、移植、修改或排查 PTE 口语 AI 评分系统：浏�
 
 用户没说就按默认搭，同时提一句还有第二种。用户只有 OpenAI 密钥、只想试评一段录音，就用第二种。
 
-**型号**：默认是 Claude Haiku 5.5（`medium`）首评、GPT-6.2 Sol 复核、GPT-6.3 Astra 听录音，都是普通价。四十多个型号比过，贵的和便宜的准不准差别很小。用户想最稳，就换 `CLAUDE_MODEL=claude-opus-5-6`、`CLAUDE_EFFORT=low`；想快，把 `*_TIER` 写成 `fast`，价格两倍。别用 `gpt-6-luna`（常出不了分）和 `gpt-6.1-terra`（常偏高）。依据见 [providers.md](references/providers.md#用哪个型号)。
+**型号**：默认是 Claude Haiku 5.5（`medium`）首评、GPT-6.2 Sol 复核、GPT-6.3 Astra 听录音，都是普通价。五十个型号比过，贵的和便宜的准不准差别很小。用户想最稳，就换 `CLAUDE_MODEL=claude-opus-5-6`、`CLAUDE_EFFORT=low`；想快，把 `*_TIER` 写成 `fast`，价格两倍。别用 `gpt-6-luna`（常出不了分）和 `gpt-6.1-terra`（常偏高）。依据见 [providers.md](references/providers.md#用哪个型号)。
 
 ## 从零搭一个
 
